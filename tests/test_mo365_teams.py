@@ -286,7 +286,7 @@ class TestMo365TeamsUnit(unittest.TestCase):
             self.assertEqual(sink.sink_search("收到", db_path=dbp)["count"], 1)
             self.assertEqual(sink.sink_stats(days=30, by="overview", engine="duckdb", db_path=dbp)["summary"]["total_messages"], 2)
             folder_stats = sink.sink_stats(days=30, by="folder", engine="duckdb", db_path=dbp)["rows"]
-            self.assertEqual(folder_stats[0]["folder_name"], "Roadmap")
+            self.assertEqual(folder_stats[0]["folder_label"], "Roadmap")
             self.assertEqual(folder_stats[0]["total"], 2)
             self.assertAlmostEqual(sink.sink_stats(days=30, by="latency", engine="duckdb", db_path=dbp)["rows"][0]["median_reply_min"], 5.0, places=1)
 

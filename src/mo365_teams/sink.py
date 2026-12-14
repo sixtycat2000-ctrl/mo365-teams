@@ -1204,7 +1204,7 @@ def sink_stats(days: int = 30, by: str = "overview", limit: int = 15, engine: st
         return {"days": days, "by": by, "engine": eng, "rows": rows}
     if by == "folder":
         rows = run_sql(f"""
-            SELECT COALESCE(NULLIF(c.folder_name, ''), CASE WHEN c.is_favorite = 1 THEN 'Favorites' ELSE '(ungrouped)' END) AS folder_name,
+            SELECT COALESCE(NULLIF(c.folder_name, ''), CASE WHEN c.is_favorite = 1 THEN 'Favorites' ELSE '(ungrouped)' END) AS folder_label,
                    MAX(COALESCE(c.is_favorite, 0)) AS is_favorite,
                    COUNT(DISTINCT c.chat_id) AS chats,
                    COUNT(m.message_id) AS total,
@@ -1214,7 +1214,7 @@ def sink_stats(days: int = 30, by: str = "overview", limit: int = 15, engine: st
                    MAX(COALESCE(m.sent_at, c.last_message_at)) AS last_at
             FROM chats c
             LEFT JOIN messages m ON m.chat_id = c.chat_id AND m.deleted = 0 AND m.sent_ts_ms >= {cutoff_ms}
-            GROUP BY folder_name
+            GROUP BY 1
             ORDER BY is_favorite DESC, total DESC
         """)
         return {"days": days, "by": by, "engine": eng, "rows": rows}

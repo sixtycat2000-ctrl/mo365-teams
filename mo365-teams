@@ -1949,7 +1949,6 @@ def resolve_chats(accounts, query, account_query, chat_id=""):
 
 def cmd_chats(args):
     accounts = load_accounts()
-    # A bare list stays on one account. A query searches every selected account.
     account_query = args.account
     if not account_query and not args.query:
         live = [account for account in accounts if minutes_left(account["ic3"]["claims"]) > 0]
@@ -2913,7 +2912,6 @@ def resolve_mention_person(accounts, session, thread_id, query, member_cache):
     if not raw:
         raise CliError({"error": "mention", "message": "Empty --mention value."})
 
-    # 1. Direct MRI / UUID
     oid_match = OID_RE.findall(raw)
     if oid_match and (OID_RE.fullmatch(raw.lower()) or raw.lower().startswith("8:orgid:")):
         oid = oid_match[-1].lower()
@@ -2921,7 +2919,6 @@ def resolve_mention_person(accounts, session, thread_id, query, member_cache):
         display_name = (info.get("display_name") or info.get("name") or info.get("email") or oid).strip()
         return {"object_id": oid, "name": display_name, "email": info.get("email") or ""}
 
-    # 2. Match against conversation members first (handles short names in group chats)
     if "members" not in member_cache:
         member_cache["members"] = []
         if thread_id and session.account.get("mt") is not None:
@@ -2968,7 +2965,6 @@ def resolve_mention_person(accounts, session, thread_id, query, member_cache):
     if not exact_members and len(partial_members) == 1:
         return partial_members[0]
 
-    # 3. Fallback to Teams directory exact lookup scoped to active account
     person = exact_directory_person(accounts, raw, session.account["upn"])
     return {
         "object_id": person["object_id"].lower(),

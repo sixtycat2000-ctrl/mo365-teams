@@ -62,5 +62,5 @@ full agent guide (command reference, recipes, error recovery).
 
 ## Scope
 
-Personal tool, developed against a corporate Teams tenant (corporate Teams tenant).
+Personal tool, developed against a corporate Teams tenant.
 Not affiliated with Microsoft.

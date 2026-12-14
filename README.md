@@ -1,66 +1,93 @@
 # mo365-teams
 
-Read, search, triage, and send Microsoft Teams chats from the CLI — powered by
-the locally signed-in Teams session (Teams Desktop → ego lite → Chrome → Edge
-cookie stores, auto-detected). No bot, no app registration, no admin consent.
+A clean, modular, MIT-licensed macOS CLI for **Microsoft 365 Teams** — designed for both humans and AI Agents.
 
-Single-file Python CLI (`mo365-teams`, ~4.7K lines) + an agent skill
-(`SKILL.md`).
+Reuses your Mac's signed-in **Teams Desktop** or browser (**ego lite / Chrome / Edge**) session via macOS Keychain, performs **100% headless silent token refresh** during your Entra ID 2FA window, embeds its own AI Agent `skill` guide, and ships a local **SQLite (WAL + FTS5 trigram) + DuckDB** analytics sink.
 
-## Features
+## Architecture (zero monoliths, acyclic module graph)
 
-- One-call inbox triage: unread chats, recent @mentions, upcoming meetings
-- Read chat history, single messages, message search, reactions/annotations
-- List & download file/image attachments
-- Send messages (Markdown), inline images, file uploads, native @mentions,
-  quoted replies, reactions, bookmarks
-- Directory people search, conversation members, channels, calendar,
-  meeting invites, group-chat creation
+```text
+mo365-teams/
+├── LICENSE                       # MIT License
+├── pyproject.toml                # Standard PEP 621 package + `mo365-teams` entry point
+├── install.sh                    # Offline-first uv installer + SKILL.md sync
+├── SKILL.md                      # Synced AI Agent bootstrap stub
+├── src/mo365_teams/
+│   ├── __init__.py               # Version & architecture overview
+│   ├── __main__.py               # `python -m mo365_teams`
+│   ├── config.py                 # Paths, constants, RuntimeState, CliError, routes, time helpers
+│   ├── http.py                   # Bounded GET retry & JSON / AMS / SharePoint transport
+│   ├── auth.py                   # Cookie discovery, Keychain, Chromium v24, AES-GCM cache, headless PKCE & browser refresh
+│   ├── formatting.py             # Teams HTML <-> Markdown, @mentions, image sizing, CLI text/JSON output
+│   ├── session.py                # Session, chat/directory/calendar domain logic & resolution
+│   ├── files.py                  # AMS image & OneDrive/SharePoint upload/download
+│   ├── commands.py               # Live Teams subcommand handlers
+│   ├── sink.py                   # Local SQLite (WAL + FTS5 trigram) + DuckDB analytics & LaunchAgent scheduler
+│   ├── skill.py                  # Embedded AI Agent guide & `skill install`
+│   └── cli.py                    # Self-explanatory argparse parser & `main()`
+└── tests/
+    └── test_mo365_teams.py       # Unit + parity + optional live read-only smoke tests
+```
 
 ## Install
 
-```sh
-# 1. Python venv (any >=3.10 works; stdlib only, no pip deps needed at runtime)
-python3 -m venv ~/.local/share/mo365-teams/venv
-
-# 2. Script (edit the shebang to your venv python path)
-install -m 755 mo365-teams ~/.local/share/mo365-teams/mo365-teams
-ln -sf ~/.local/share/mo365-teams/mo365-teams ~/.local/bin/mo365-teams
-
-# 3. Agent skill (optional, for AI agent use)
-mkdir -p ~/.agents/skills/mo365-teams && cp SKILL.md ~/.agents/skills/mo365-teams/
+```bash
+git clone https://github.com/sixtycat2000-ctrl/mo365-teams.git
+cd mo365-teams
+./install.sh
 ```
 
-Sign in once in any supported Teams client (Desktop or browser); the CLI reads
-that session's cookies at runtime and silently refreshes tokens (headless,
-~0.8s, valid through the 7-day 2FA window). When the window expires:
-`mo365-teams login` opens Teams Web in ego lite for a one-tap re-sign-in.
+Installs the `mo365-teams` package into `~/.local/share/mo365-teams/venv` (Python 3.13 + `cryptography` + `duckdb`), links `~/.local/bin/mo365-teams`, and syncs the embedded skill to `~/.agents/skills/mo365-teams/SKILL.md` (+ Claude & Codex symlinks).
 
-## Usage
+## Quick Start
 
-```sh
-mo365-teams --output text whoami            # account + SSO/SharePoint health
-mo365-teams --output text inbox             # unread + mentions + meetings
-mo365-teams --output text chats --limit 20
-mo365-teams --output text history --person "Alice" --limit 10
-mo365-teams --output text search --chat "<thread id>" --query "keyword"
-mo365-teams download --chat "<thread id>" --message <id> --out ./downloads
-mo365-teams send --person "Alice" --text "Hello" --dry-run   # always dry-run first
+```bash
+# Help & embedded AI Agent manual
+mo365-teams
+mo365-teams skill
+
+# Account health (SSO age, ticket TTLs, SharePoint cookies) & 1-call triage
+mo365-teams --output text whoami
+mo365-teams --output text inbox
+
+# Live Teams reads & writes (always --dry-run first for writes)
+mo365-teams --output text chats --unread --limit 20
+mo365-teams --output text history --person "Alice" --since 24h
+mo365-teams --output text search --recent-chats 15 --query "OKR"
+mo365-teams send --person "alice@company.com" --text "Hi" --dry-run
+mo365-teams send --chat "19:..." --reply-to 1797233584242 --text "Got it" --dry-run
+mo365-teams --output text calendar --today
+
+# Local SQLite FTS5 + DuckDB sink & background schedule
+mo365-teams --output text sink sync
+mo365-teams --output text sink status
+mo365-teams --output text sink search "OKR"
+mo365-teams --output text sink stats --days 30 --by overview
+mo365-teams --output text sink stats --days 30 --by latency
+mo365-teams --output text sink query "SELECT * FROM v_unanswered LIMIT 10"
+mo365-teams --output pretty sink export --format parquet --table messages --out ./teams.parquet
+mo365-teams --output pretty sink schedule status
+
+# When Entra ID 7-day 2FA expires
+mo365-teams login
 ```
 
-`--output {json,pretty,text}`, `--source {auto,teams-desktop,ego-lite,chrome,edge}`,
-`--account <email-or-domain>` for multi-tenant. See `mo365-teams skill` for the
-full agent guide (command reference, recipes, error recovery).
+## Tests
 
-## Safety model
+```bash
+# Offline unit tests (~0.8s)
+~/.local/share/mo365-teams/venv/bin/python -m unittest discover -s tests -v
 
-- Reads the local Teams cookie store at runtime; never prints or saves cookies,
-  keychain secrets, or bearer tokens.
-- Send/reply/invite/delete only proceed when the caller named the recipient and
-  intent; `--dry-run` first for new recipients. Exit code 2 = ambiguous match,
-  nothing sent.
+# Include live read-only smoke tests
+MO365_TEAMS_LIVE_TEST=1 ~/.local/share/mo365-teams/venv/bin/python -m unittest discover -s tests -v
+```
 
-## Scope
+## Safety Model & Scope
 
-Personal tool, developed against a corporate Teams tenant.
-Not affiliated with Microsoft.
+- Reads the local Teams cookie store at runtime; never prints or saves plaintext cookies, Keychain secrets, or bearer tokens (short-lived headless tokens are stored AES-256-GCM encrypted at `0600`).
+- Write commands (`send`, `reply`, `invite`, `edit`, `delete`, `group-create`) support `--dry-run`; exit code `2` indicates an ambiguous match without sending.
+- Personal tool developed against a corporate Teams tenant; not affiliated with Microsoft.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

@@ -9,7 +9,7 @@ description: >
   messages, chats, unread inbox, colleagues, files, or meetings, or runs
   /mo365-teams. Do not use Microsoft Graph and do not read cookies directly.
 metadata:
-  version: "1.3.0"
+  version: "1.5.0"
   bootstrap: "true"
 ---
 
@@ -32,6 +32,8 @@ and follow its output. It prints the full command reference, workflow recipes, a
 
 ## Fast Triage Defaults
 
-- One-call overview (unread chats + mentions + upcoming meetings): `mo365-teams --output text inbox`
+- One-call live overview (unread chats + mentions + upcoming meetings): `mo365-teams --output text inbox`
+- Instant offline search across all archived history (<5ms): `mo365-teams --output text sink search "<query>"`
+- Local DuckDB analytics & meta-metrics: `mo365-teams --output text sink stats --days 30`
 - Auth & SSO/SharePoint health: `mo365-teams --output text whoami`
-- Silent headless refresh happens **automatically** on expired tickets (0 browser windows, ~0.8s, valid throughout the 7-day 2FA window). Manual refresh: `mo365-teams refresh`; when 7-day 2FA expires (`interactive_login_required`): `mo365-teams login`
+- Silent headless refresh happens **automatically** on expired tickets (0 browser windows, ~2s, valid throughout the 7-day 2FA window). Manual refresh: `mo365-teams refresh`; when 7-day 2FA expires (`interactive_login_required`): `mo365-teams login`

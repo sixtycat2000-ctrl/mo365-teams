@@ -22,6 +22,7 @@ mo365-teams/
 │   ├── session.py                # Session, chat/directory/calendar domain logic & resolution
 │   ├── files.py                  # AMS image & OneDrive/SharePoint upload/download
 │   ├── commands.py               # Live Teams subcommand handlers
+│   ├── migrations.py             # Versioned SQLite schema migrations, online backups & sink doctor
 │   ├── sink.py                   # Local SQLite (WAL + FTS5 trigram) + DuckDB analytics & LaunchAgent scheduler
 │   ├── skill.py                  # Embedded AI Agent guide & `skill install`
 │   └── cli.py                    # Self-explanatory argparse parser & `main()`
@@ -67,6 +68,8 @@ mo365-teams --output text sink stats --days 30 --by latency
 mo365-teams --output text sink query "SELECT * FROM v_unanswered LIMIT 10"
 mo365-teams --output pretty sink export --format parquet --table messages --out ./teams.parquet
 mo365-teams --output pretty sink schedule status
+mo365-teams --output text sink migrate --dry-run
+mo365-teams --output text sink doctor
 
 # When Entra ID 7-day 2FA expires
 mo365-teams login

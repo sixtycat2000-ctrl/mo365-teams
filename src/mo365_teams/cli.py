@@ -136,6 +136,14 @@ def _register_sink_commands(sub, common) -> None:
     s_sched.add_argument("--dry-run", action="store_true", help="Preview LaunchAgent changes without applying")
     s_sched.set_defaults(func=_dispatch_sink)
 
+    s_mig = sink_sub.add_parser("migrate", parents=[common], help="Apply pending SQLite schema/view migrations safely (with pre-migration online backup)")
+    s_mig.add_argument("--dry-run", action="store_true", help="Preview pending migrations without modifying sink.db")
+    s_mig.set_defaults(func=_dispatch_sink)
+
+    s_doc = sink_sub.add_parser("doctor", parents=[common], help="Verify sink DB integrity, schema version, FTS5 parity, blobs, and backups")
+    s_doc.add_argument("--rebuild-fts", action="store_true", help="Rebuild the FTS5 trigram index in place")
+    s_doc.set_defaults(func=_dispatch_sink)
+
 
 def _register_teams_commands(sub, common) -> None:
     inbox = sub.add_parser("inbox", parents=[common], help="One-call triage: unread chats, recent mentions, and upcoming meetings")

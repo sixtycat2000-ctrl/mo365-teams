@@ -25,7 +25,7 @@ try:
 except ImportError:
     duckdb = None
 
-from . import auth, config, files, formatting, session as sess_mod
+from . import auth, config, files, formatting, migrations, session as sess_mod
 
 SINK_DIR = os.path.expanduser(
     os.environ.get("MO365_TEAMS_SINK_DIR", "~/.local/state/mo365-teams")
@@ -41,7 +41,7 @@ LAUNCHD_LABEL = os.environ.get("MO365_TEAMS_LAUNCHD_LABEL", "com.mo365-teams.syn
 LAUNCHD_PLIST = os.path.expanduser(f"~/Library/LaunchAgents/{LAUNCHD_LABEL}.plist")
 LAUNCHD_LOG = os.path.expanduser("~/Library/Logs/mo365-teams-sync.log")
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = migrations.SCHEMA_VERSION
 PEOPLE_TTL_SEC = 7 * 86400
 _FATAL_AUTH_ERRORS = {"interactive_login_required", "expired", "keychain", "keychain_timeout", "no_teams"}
 _REPLY_BLOCK_RE = re.compile(
@@ -55,221 +55,6 @@ _REPLY_BLOCK_ALT_RE = re.compile(
 _EMOTICON_ALT_RE = re.compile(r'<emoji\b[^>]*alt=["\']([^"\']*)["\'][^>]*>.*?</emoji>', re.I | re.S)
 _ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\ufeff]")
 _DEPT_TAG_RE = re.compile(r",\s*([A-Z0-9][A-Z0-9_-]{1,24})\s*$")
-
-
-SCHEMA_SQL = """
-PRAGMA journal_mode = WAL;
-PRAGMA synchronous = NORMAL;
-PRAGMA foreign_keys = ON;
-PRAGMA busy_timeout = 10000;
-
-CREATE TABLE IF NOT EXISTS schema_meta (
-    key TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS chats (
-    chat_id TEXT PRIMARY KEY,
-    account_upn TEXT NOT NULL DEFAULT '',
-    kind TEXT NOT NULL DEFAULT 'chat',
-    title TEXT NOT NULL DEFAULT '',
-    topic TEXT NOT NULL DEFAULT '',
-    other_oid TEXT NOT NULL DEFAULT '',
-    other_email TEXT NOT NULL DEFAULT '',
-    last_message_id TEXT NOT NULL DEFAULT '',
-    last_message_at TEXT NOT NULL DEFAULT '',
-    horizon_read_id TEXT NOT NULL DEFAULT '',
-    unread INTEGER NOT NULL DEFAULT 0,
-    sync_high_watermark_id TEXT NOT NULL DEFAULT '',
-    sync_low_watermark_cursor TEXT NOT NULL DEFAULT '',
-    backfill_done INTEGER NOT NULL DEFAULT 0,
-    updated_at TEXT NOT NULL DEFAULT ''
-);
-
-CREATE INDEX IF NOT EXISTS idx_chats_account ON chats(account_upn);
-CREATE INDEX IF NOT EXISTS idx_chats_last_at ON chats(last_message_at DESC);
-
-CREATE TABLE IF NOT EXISTS people (
-    oid TEXT PRIMARY KEY,
-    display_name TEXT NOT NULL DEFAULT '',
-    email TEXT NOT NULL DEFAULT '',
-    upn TEXT NOT NULL DEFAULT '',
-    dept_tag TEXT NOT NULL DEFAULT '',
-    updated_at INTEGER NOT NULL DEFAULT 0
-);
-
-CREATE INDEX IF NOT EXISTS idx_people_email ON people(email);
-CREATE INDEX IF NOT EXISTS idx_people_dept ON people(dept_tag);
-
-CREATE TABLE IF NOT EXISTS messages (
-    chat_id TEXT NOT NULL,
-    message_id TEXT NOT NULL,
-    account_upn TEXT NOT NULL DEFAULT '',
-    message_type TEXT NOT NULL DEFAULT '',
-    sender_oid TEXT NOT NULL DEFAULT '',
-    sender_name TEXT NOT NULL DEFAULT '',
-    from_me INTEGER NOT NULL DEFAULT 0,
-    sent_at TEXT NOT NULL DEFAULT '',
-    sent_ts_ms INTEGER NOT NULL DEFAULT 0,
-    text_readable TEXT NOT NULL DEFAULT '',
-    reply_to_id TEXT NOT NULL DEFAULT '',
-    mentions_me INTEGER NOT NULL DEFAULT 0,
-    mention_oids_json TEXT NOT NULL DEFAULT '[]',
-    reactions_json TEXT NOT NULL DEFAULT '[]',
-    reaction_count INTEGER NOT NULL DEFAULT 0,
-    links_json TEXT NOT NULL DEFAULT '[]',
-    link_count INTEGER NOT NULL DEFAULT 0,
-    attachment_count INTEGER NOT NULL DEFAULT 0,
-    has_code INTEGER NOT NULL DEFAULT 0,
-    char_count INTEGER NOT NULL DEFAULT 0,
-    word_count INTEGER NOT NULL DEFAULT 0,
-    edited_at TEXT NOT NULL DEFAULT '',
-    deleted INTEGER NOT NULL DEFAULT 0,
-    meta_json TEXT NOT NULL DEFAULT '{}',
-    synced_at TEXT NOT NULL DEFAULT '',
-    PRIMARY KEY (chat_id, message_id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_messages_sent_ts ON messages(sent_ts_ms DESC);
-CREATE INDEX IF NOT EXISTS idx_messages_chat_ts ON messages(chat_id, sent_ts_ms DESC);
-CREATE INDEX IF NOT EXISTS idx_messages_sender ON messages(sender_oid, sent_ts_ms DESC);
-CREATE INDEX IF NOT EXISTS idx_messages_mentions_me ON messages(mentions_me, sent_ts_ms DESC);
-
-CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
-    text_readable,
-    sender_name,
-    content='messages',
-    content_rowid='rowid',
-    tokenize='trigram'
-);
-
-CREATE TRIGGER IF NOT EXISTS trg_messages_ai AFTER INSERT ON messages BEGIN
-    INSERT INTO messages_fts(rowid, text_readable, sender_name)
-    VALUES (new.rowid, new.text_readable, new.sender_name);
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_messages_ad AFTER DELETE ON messages BEGIN
-    INSERT INTO messages_fts(messages_fts, rowid, text_readable, sender_name)
-    VALUES ('delete', old.rowid, old.text_readable, old.sender_name);
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_messages_au AFTER UPDATE ON messages BEGIN
-    INSERT INTO messages_fts(messages_fts, rowid, text_readable, sender_name)
-    VALUES ('delete', old.rowid, old.text_readable, old.sender_name);
-    INSERT INTO messages_fts(rowid, text_readable, sender_name)
-    VALUES (new.rowid, new.text_readable, new.sender_name);
-END;
-
-CREATE TABLE IF NOT EXISTS attachments (
-    attachment_id TEXT PRIMARY KEY,
-    chat_id TEXT NOT NULL,
-    message_id TEXT NOT NULL,
-    kind TEXT NOT NULL DEFAULT 'file',
-    name TEXT NOT NULL DEFAULT '',
-    ext TEXT NOT NULL DEFAULT '',
-    remote_url TEXT NOT NULL DEFAULT '',
-    share_url TEXT NOT NULL DEFAULT '',
-    object_url TEXT NOT NULL DEFAULT '',
-    base_url TEXT NOT NULL DEFAULT '',
-    ams_id TEXT NOT NULL DEFAULT '',
-    size_bytes INTEGER NOT NULL DEFAULT 0,
-    download_state TEXT NOT NULL DEFAULT 'remote',
-    local_path TEXT NOT NULL DEFAULT '',
-    sha256 TEXT NOT NULL DEFAULT '',
-    downloaded_at TEXT NOT NULL DEFAULT '',
-    FOREIGN KEY (chat_id, message_id) REFERENCES messages(chat_id, message_id) ON DELETE CASCADE
-);
-
-CREATE INDEX IF NOT EXISTS idx_attachments_msg ON attachments(chat_id, message_id);
-CREATE INDEX IF NOT EXISTS idx_attachments_state ON attachments(download_state);
-
-CREATE TABLE IF NOT EXISTS sync_runs (
-    run_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    started_at TEXT NOT NULL,
-    finished_at TEXT NOT NULL DEFAULT '',
-    mode TEXT NOT NULL DEFAULT 'incremental',
-    account_upn TEXT NOT NULL DEFAULT '',
-    chats_scanned INTEGER NOT NULL DEFAULT 0,
-    chats_updated INTEGER NOT NULL DEFAULT 0,
-    messages_upserted INTEGER NOT NULL DEFAULT 0,
-    attachments_indexed INTEGER NOT NULL DEFAULT 0,
-    api_calls INTEGER NOT NULL DEFAULT 0,
-    duration_ms INTEGER NOT NULL DEFAULT 0,
-    status TEXT NOT NULL DEFAULT 'running',
-    error TEXT NOT NULL DEFAULT ''
-);
-
-CREATE VIEW IF NOT EXISTS v_daily_activity AS
-SELECT
-    substr(sent_at, 1, 10) AS day_utc,
-    COUNT(*) AS total_messages,
-    SUM(CASE WHEN from_me = 1 THEN 1 ELSE 0 END) AS sent_messages,
-    SUM(CASE WHEN from_me = 0 THEN 1 ELSE 0 END) AS received_messages,
-    COUNT(DISTINCT chat_id) AS active_chats,
-    SUM(CASE WHEN mentions_me = 1 THEN 1 ELSE 0 END) AS mentions_received,
-    SUM(attachment_count) AS attachments
-FROM messages
-WHERE deleted = 0 AND sent_at != ''
-GROUP BY day_utc
-ORDER BY day_utc DESC;
-
-CREATE VIEW IF NOT EXISTS v_chat_stats AS
-SELECT
-    c.chat_id,
-    c.title,
-    c.kind,
-    c.unread,
-    COUNT(m.message_id) AS stored_messages,
-    SUM(CASE WHEN m.from_me = 1 THEN 1 ELSE 0 END) AS sent_messages,
-    SUM(CASE WHEN m.from_me = 0 THEN 1 ELSE 0 END) AS received_messages,
-    SUM(m.attachment_count) AS attachment_count,
-    MAX(m.sent_at) AS latest_stored_at,
-    c.last_message_at
-FROM chats c
-LEFT JOIN messages m ON m.chat_id = c.chat_id AND m.deleted = 0
-GROUP BY c.chat_id
-ORDER BY COALESCE(MAX(m.sent_at), c.last_message_at) DESC;
-
-CREATE VIEW IF NOT EXISTS v_person_interactions AS
-SELECT
-    m.sender_oid,
-    COALESCE(NULLIF(p.display_name, ''), m.sender_name) AS name,
-    COALESCE(p.email, '') AS email,
-    COALESCE(p.dept_tag, '') AS dept_tag,
-    COUNT(*) AS message_count,
-    COUNT(DISTINCT m.chat_id) AS chat_count,
-    SUM(m.attachment_count) AS attachment_count,
-    MAX(m.sent_at) AS last_seen_at
-FROM messages m
-LEFT JOIN people p ON p.oid = m.sender_oid
-WHERE m.deleted = 0 AND m.from_me = 0
-GROUP BY m.sender_oid, name
-ORDER BY message_count DESC;
-
-CREATE VIEW IF NOT EXISTS v_unanswered AS
-SELECT
-    c.chat_id,
-    c.title,
-    c.kind,
-    m.message_id,
-    m.sender_name,
-    m.sent_at,
-    m.mentions_me,
-    substr(m.text_readable, 1, 180) AS preview
-FROM messages m
-JOIN chats c ON c.chat_id = m.chat_id
-WHERE m.deleted = 0
-  AND m.from_me = 0
-  AND (m.mentions_me = 1 OR c.kind = '1:1')
-  AND NOT EXISTS (
-      SELECT 1 FROM messages r
-      WHERE r.chat_id = m.chat_id
-        AND r.from_me = 1
-        AND r.deleted = 0
-        AND r.sent_ts_ms > m.sent_ts_ms
-  )
-ORDER BY m.sent_ts_ms DESC;
-"""
 
 
 def _now_iso() -> str:
@@ -317,10 +102,58 @@ def open_sink_db(db_path: str | None = None, read_only: bool = False) -> sqlite3
         except OSError:
             pass
     con.row_factory = sqlite3.Row
-    con.executescript(SCHEMA_SQL)
-    con.execute("INSERT OR REPLACE INTO schema_meta(key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
-    con.commit()
+    con.execute("PRAGMA journal_mode = WAL")
+    con.execute("PRAGMA synchronous = NORMAL")
+    con.execute("PRAGMA foreign_keys = ON")
+    con.execute("PRAGMA busy_timeout = 10000")
+    migrations.ensure_schema(con, path)
     return con
+
+
+def sink_migrate(dry_run: bool = False, db_path: str | None = None) -> dict:
+    path = db_path or SINK_DB_PATH
+    if not os.path.isfile(path):
+        return {
+            "ok": True,
+            "dry_run": bool(dry_run),
+            "operation": "sink-migrate",
+            "exists": False,
+            "db_path": path,
+            "to_version": migrations.SCHEMA_VERSION,
+            "message": "Sink DB does not exist yet; it will initialize at the latest schema on first sync.",
+        }
+    if dry_run:
+        con = open_sink_db(path, read_only=True)
+        try:
+            cur_ver = migrations.read_schema_version(con)
+            v_hash = migrations.read_meta(con, "views_hash")
+        finally:
+            con.close()
+        return {
+            "ok": True,
+            "dry_run": True,
+            "operation": "sink-migrate",
+            "exists": True,
+            "db_path": path,
+            "from_version": cur_ver,
+            "to_version": migrations.SCHEMA_VERSION,
+            "pending_migrations": list(range(cur_ver + 1, migrations.SCHEMA_VERSION + 1)) if cur_ver < migrations.SCHEMA_VERSION else [],
+            "views_need_update": v_hash != migrations.VIEWS_HASH,
+        }
+    con = sqlite3.connect(path, timeout=15.0)
+    con.row_factory = sqlite3.Row
+    try:
+        con.execute("PRAGMA journal_mode = WAL")
+        con.execute("PRAGMA foreign_keys = ON")
+        con.execute("PRAGMA busy_timeout = 10000")
+        info = migrations.ensure_schema(con, path)
+    finally:
+        con.close()
+    return {"ok": True, "dry_run": False, "operation": "sink-migrate", "exists": True, "db_path": path, **info}
+
+
+def sink_doctor(rebuild_fts: bool = False, db_path: str | None = None) -> dict:
+    return migrations.run_sink_doctor(db_path or SINK_DB_PATH, SINK_BLOBS_DIR, rebuild_fts=rebuild_fts)
 
 
 class _SyncLock:
@@ -987,11 +820,14 @@ def sink_status(db_path: str | None = None) -> dict:
         }
         span = con.execute("SELECT MIN(sent_at) AS oldest, MAX(sent_at) AS newest FROM messages WHERE deleted = 0 AND sent_at != ''").fetchone()
         last_run = con.execute("SELECT * FROM sync_runs ORDER BY run_id DESC LIMIT 1").fetchone()
+        schema_ver = migrations.read_schema_version(con)
+        views_synced = migrations.read_meta(con, "views_hash") == migrations.VIEWS_HASH
     finally:
         con.close()
     db_size = os.path.getsize(path) + (os.path.getsize(path + "-wal") if os.path.isfile(path + "-wal") else 0)
     return {
         "exists": True, "db_path": path, "db_size_bytes": db_size,
+        "schema_version": schema_ver, "views_synced": views_synced,
         "blobs_dir": SINK_BLOBS_DIR, "blobs_count": blob_count, "blobs_size_bytes": blob_bytes,
         "duckdb_version": duckdb.__version__ if duckdb is not None else None,
         "launchd_installed": os.path.isfile(LAUNCHD_PLIST),
@@ -1487,7 +1323,7 @@ def format_sink_text(payload: dict) -> str | None:
         mb = payload.get("db_size_bytes", 0) / (1024 * 1024)
         blob_mb = payload.get("blobs_size_bytes", 0) / (1024 * 1024)
         lines = [
-            f"Sink DB: {payload['db_path']} ({mb:.2f} MB) | DuckDB: {payload.get('duckdb_version') or 'none'}",
+            f"Sink DB: {payload['db_path']} ({mb:.2f} MB) | schema=v{payload.get('schema_version', '?')} | DuckDB: {payload.get('duckdb_version') or 'none'}",
             f"Counts: chats={c['chats']} (unread={c['unread_chats']}) | messages={c['messages']} | people={c['people']} | attachments={c['attachments_downloaded']}/{c['attachments_total']} downloaded ({blob_mb:.2f} MB blobs)",
             f"Span: {payload.get('oldest_message_at') or '-'} -> {payload.get('newest_message_at') or '-'}",
             f"Schedule ({LAUNCHD_LABEL}): {'installed' if payload.get('launchd_installed') else 'not installed'}",
@@ -1535,6 +1371,26 @@ def format_sink_text(payload: dict) -> str | None:
         for r in payload.get("rows") or []:
             lines.append("  " + " | ".join(f"{k}={v}" for k, v in r.items()))
         return "\n".join(lines)
+    if payload.get("operation") == "sink-doctor":
+        tag = "[ok]" if payload.get("ok") else "[issues]"
+        lines = [
+            f"{tag} Sink doctor: {payload.get('db_path')} | integrity={','.join(payload.get('integrity') or [])} "
+            f"| schema=v{payload.get('schema_version')}/v{payload.get('expected_schema_version')} "
+            f"| views_synced={payload.get('views_synced')} | fts={payload.get('fts_count')}/{payload.get('messages_count')}"
+        ]
+        if payload.get("backups"):
+            lines.append(f"  backups: {', '.join(payload['backups'])}")
+        for issue in payload.get("issues") or []:
+            lines.append(f"  issue: {issue}")
+        return "\n".join(lines)
+    if payload.get("operation") == "sink-migrate":
+        tag = "[dry-run]" if payload.get("dry_run") else "[ok]"
+        return (
+            f"{tag} Sink migrate: v{payload.get('from_version', '?')} -> v{payload.get('to_version', '?')} "
+            f"| applied={payload.get('applied', payload.get('pending_migrations', []))} "
+            f"| views_updated={payload.get('views_updated', payload.get('views_need_update', False))}"
+            + (f" | backup={payload['backup_path']}" if payload.get("backup_path") else "")
+        )
     if payload.get("mode") in ("incremental", "scheduled", "backfill") and "db_path" in payload:
         tag = "[dry-run]" if payload.get("dry_run") else f"[{payload.get('status', 'ok')}]"
         return (
@@ -1575,4 +1431,8 @@ def cmd_sink(args) -> None:
         formatting.emit(sink_export(out_path=args.out, fmt=args.format, table=args.table, since=args.since, dry_run=args.dry_run))
     if action == "schedule":
         formatting.emit(sink_schedule(action=args.schedule_action, interval_sec=args.interval, dry_run=args.dry_run))
-    raise config.CliError({"error": "sink", "message": "Pass a sink subcommand (sync|backfill|status|search|stats|query|fetch|export|schedule)."})
+    if action == "migrate":
+        formatting.emit(sink_migrate(dry_run=args.dry_run))
+    if action == "doctor":
+        formatting.emit(sink_doctor(rebuild_fts=args.rebuild_fts))
+    raise config.CliError({"error": "sink", "message": "Pass a sink subcommand (sync|backfill|status|search|stats|query|fetch|export|schedule|migrate|doctor)."})

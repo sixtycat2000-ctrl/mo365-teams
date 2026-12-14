@@ -723,6 +723,7 @@ def format_text_output(payload) -> str:
         or ("counts" in payload and "db_path" in payload)
         or ("by" in payload and ("rows" in payload or "summary" in payload))
         or ("columns" in payload and "rows" in payload)
+        or (payload.get("operation") in ("sink-doctor", "sink-migrate"))
         or (payload.get("mode") in ("incremental", "scheduled", "backfill") and "db_path" in payload)
     ):
         from . import sink as sink_mod

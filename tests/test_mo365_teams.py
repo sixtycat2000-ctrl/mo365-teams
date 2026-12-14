@@ -36,7 +36,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 import mo365_teams
-from mo365_teams import auth, cli, config, files, http, session, sink, skill
+from mo365_teams import auth, cli, config, files, http, migrations, session, sink, skill
 
 INSTALLED_BIN = Path.home() / ".local" / "bin" / "mo365-teams"
 INSTALLED_SKILL = Path.home() / ".agents" / "skills" / "mo365-teams" / "SKILL.md"
@@ -323,10 +323,85 @@ class TestMo365TeamsUnit(unittest.TestCase):
             ["sink", "sync", "--dry-run"], ["sink", "backfill", "--days", "30", "--dry-run"], ["sink", "status"],
             ["sink", "search", "OKR"], ["sink", "stats", "--by", "latency"], ["sink", "query", "SELECT 1"],
             ["sink", "fetch", "--message", "12345", "--dry-run"], ["sink", "export", "--out", "/tmp/x.parquet", "--dry-run"],
-            ["sink", "schedule", "status"],
+            ["sink", "schedule", "status"], ["sink", "migrate", "--dry-run"], ["sink", "doctor"],
         ]
         for argv in minimal_cases:
             self.assertTrue(hasattr(parser.parse_args(argv), "func"), f"No handler for {argv}")
+
+    def test_14_schema_migration_backup_downgrade_guard_and_doctor(self):
+        with tempfile.TemporaryDirectory() as td:
+            dbp = os.path.join(td, "sink.db")
+            blobs = os.path.join(td, "blobs")
+            bdir = os.path.join(td, "backups")
+
+            # 1. Initialize at v1 and seed real message data
+            con = sink.open_sink_db(dbp)
+            con.execute(
+                "INSERT INTO chats(chat_id, account_upn, kind, title) VALUES (?, ?, ?, ?)",
+                ("19:mig@thread.v2", "me@example.com", "chat", "Migration Test"),
+            )
+            rec, _ = sink.parse_message_for_sink(
+                {
+                    "id": "1797230000000",
+                    "from": "https://teams/8:orgid:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                    "imdisplayname": "Alice Chen, ENG-1",
+                    "messagetype": "Text",
+                    "originalarrivaltime": "2026-12-14T08:00:00Z",
+                    "content": "schema evolution survives smoothly",
+                },
+                "19:mig@thread.v2",
+                "me@example.com",
+                "11111111-2222-3333-4444-555555555555",
+            )
+            sink.upsert_messages_and_attachments(con, [rec], [])
+            con.commit()
+
+            # 2. Simulate natural growth v1 -> v2 (adds column idempotently)
+            def _migrate_v1_to_v2(c: sqlite3.Connection) -> None:
+                migrations.ensure_column(c, "chats", "team_id", "TEXT NOT NULL DEFAULT ''")
+                # Calling ensure_column twice must remain idempotent
+                self.assertFalse(migrations.ensure_column(c, "chats", "team_id", "TEXT NOT NULL DEFAULT ''"))
+
+            res = migrations.ensure_schema(
+                con,
+                dbp,
+                target_version=2,
+                migrations={2: _migrate_v1_to_v2},
+                backups_dir=bdir,
+            )
+            self.assertEqual((res["from_version"], res["to_version"], res["applied"]), (1, 2, [2]))
+            self.assertTrue(res["backup_path"] and os.path.isfile(res["backup_path"]))
+            self.assertEqual(stat.S_IMODE(os.stat(res["backup_path"]).st_mode), 0o600)
+            self.assertIn("team_id", migrations.table_columns(con, "chats"))
+            self.assertEqual(migrations.read_schema_version(con), 2)
+
+            # Backup itself is a valid SQLite DB containing v1 data
+            bcon = sqlite3.connect(res["backup_path"])
+            self.assertEqual(bcon.execute("SELECT COUNT(*) FROM messages").fetchone()[0], 1)
+            bcon.close()
+
+            # 3. Existing data and FTS5 search survive untouched after migration
+            self.assertEqual(sink.sink_search("survives", db_path=dbp)["count"], 1)
+
+            # 4. Downgrade guard: an older v1 CLI must refuse writing to a v2 DB
+            with self.assertRaises(config.CliError) as ctx:
+                migrations.ensure_schema(con, dbp, target_version=1, migrations={})
+            self.assertEqual(ctx.exception.payload["error"], "schema_too_new")
+
+            # 5. View hash refresh applies updated view SQL without touching tables
+            v_updated = migrations.refresh_views_if_changed(
+                con,
+                views_sql=migrations.VIEWS_SQL + "\n-- view bump\n",
+            )
+            self.assertTrue(v_updated)
+            con.close()
+
+            # 6. Doctor verifies integrity, FTS rebuild & backups
+            doc = migrations.run_sink_doctor(dbp, blobs, rebuild_fts=True)
+            self.assertTrue(doc["fts_rebuilt"])
+            self.assertEqual(doc["integrity"], ["ok"])
+            self.assertEqual(doc["messages_count"], doc["fts_count"])
+            self.assertEqual(len(doc["backups"]), 1)
 
 
 @unittest.skipUnless(os.environ.get("MO365_TEAMS_LIVE_TEST") == "1", "Set MO365_TEAMS_LIVE_TEST=1 for live read-only smoke tests")

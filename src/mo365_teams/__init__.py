@@ -8,9 +8,10 @@ Clean modular package structure:
   session     - Teams chat/directory/calendar domain session & resolution helpers
   files       - AMS image & SharePoint/OneDrive attachment upload/download
   commands    - Live Teams subcommand handlers
+  migrations  - Versioned SQLite schema migrations, online backup, views sync & sink doctor
   sink        - Local SQLite (WAL + FTS5 trigram) + DuckDB analytics & LaunchAgent scheduler
   skill       - Embedded AI Agent usage guide & SKILL.md installer
   cli         - Self-explanatory argparse wiring & entry point
 """
 
-__version__ = "1.5.0"
+__version__ = "1.5.1"

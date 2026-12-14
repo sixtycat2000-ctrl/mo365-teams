@@ -63,6 +63,12 @@ if [[ "${1:-}" != "--no-skill" ]]; then
   "$BIN_DIR/mo365-teams" skill install >/dev/null
 fi
 
+SINK_DB="${MO365_TEAMS_SINK_DB:-${MO365_TEAMS_SINK_DIR:-$HOME/.local/state/mo365-teams}/sink.db}"
+if [[ -f "$SINK_DB" ]]; then
+  echo "[post] Checking sink DB schema migrations ($SINK_DB) ..."
+  "$BIN_DIR/mo365-teams" --output text sink migrate
+fi
+
 echo "Done! ($VERSIONS)"
 echo "  mo365-teams --output text whoami"
 echo "  mo365-teams --output text inbox"

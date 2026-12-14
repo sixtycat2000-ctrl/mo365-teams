@@ -62,10 +62,11 @@ mo365-teams --output text calendar --today
 # Local SQLite FTS5 + DuckDB sink & background schedule
 mo365-teams --output text sink sync
 mo365-teams --output text sink status
-mo365-teams --output text sink search "OKR"
+mo365-teams --output text sink search "OKR" --folder "OKR2026"
 mo365-teams --output text sink stats --days 30 --by overview
+mo365-teams --output text sink stats --days 30 --by folder
 mo365-teams --output text sink stats --days 30 --by latency
-mo365-teams --output text sink query "SELECT * FROM v_unanswered LIMIT 10"
+mo365-teams --output text sink query "SELECT * FROM v_folder_stats"
 mo365-teams --output pretty sink export --format parquet --table messages --out ./teams.parquet
 mo365-teams --output pretty sink schedule status
 mo365-teams --output text sink migrate --dry-run

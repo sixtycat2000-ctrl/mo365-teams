@@ -9,7 +9,7 @@ description: >
   messages, chats, unread inbox, colleagues, files, or meetings, or runs
   /mo365-teams. Do not use Microsoft Graph and do not read cookies directly.
 metadata:
-  version: "1.5.1"
+  version: "1.6.0"
   bootstrap: "true"
 ---
 

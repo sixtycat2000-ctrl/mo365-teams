@@ -93,6 +93,7 @@ mo365-teams --output text inbox --days 3 --limit 20 --mentions 15
 mo365-teams --output text chats --limit 20
 mo365-teams --output text chats --unread --limit 20
 mo365-teams --output text chats --query "Project"
+mo365-teams --output text folders
 mo365-teams --output text people --query "Alice"
 mo365-teams --output text recent-teams --limit 30
 mo365-teams --output text channels --team "<team-group-oid>"
@@ -176,9 +177,9 @@ Stores full readable text + structured meta-metrics in `~/.local/state/mo365-tea
 mo365-teams --output text sink sync [--chats 60] [--reconcile-hours 24] [--dry-run]
 mo365-teams --output text sink backfill --days 30 [--chat "19:..."] [--dry-run]
 mo365-teams --output text sink status
-mo365-teams --output text sink search "OKR" [--person "Alice"] [--since 30d] [--limit 30]
-mo365-teams --output text sink stats --days 30 [--by overview|chat|person|day|dept|latency]
-mo365-teams --output text sink query "SELECT * FROM v_unanswered LIMIT 10"
+mo365-teams --output text sink search "OKR" [--folder "OKR2026"] [--favorites] [--person "Alice"] [--since 30d] [--limit 30]
+mo365-teams --output text sink stats --days 30 [--by overview|chat|folder|person|day|dept|latency]
+mo365-teams --output text sink query "SELECT * FROM v_folder_stats"
 mo365-teams --output pretty sink fetch --message 1797233584242 [--attachment <id>] [--dry-run]
 mo365-teams --output pretty sink export --format parquet --table messages --out ./teams.parquet
 mo365-teams --output pretty sink schedule status|install|uninstall [--interval 900] [--dry-run]

@@ -243,8 +243,8 @@ class TestMo365TeamsUnit(unittest.TestCase):
             dbp = os.path.join(td, "sink.db")
             con = sink.open_sink_db(dbp)
             con.execute(
-                "INSERT INTO chats(chat_id, account_upn, kind, title, unread, last_message_at) VALUES (?, ?, ?, ?, ?, ?)",
-                ("19:c1@thread.v2", "me@example.com", "chat", "OKR Review", 0, "2026-12-14T08:00:00Z"),
+                "INSERT INTO chats(chat_id, account_upn, kind, title, unread, folder_name, folder_type, is_favorite, last_message_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                ("19:c1@thread.v2", "me@example.com", "chat", "OKR Review", 0, "Roadmap", "UserCreated", 1, "2026-12-14T08:00:00Z"),
             )
             con.execute(
                 "INSERT INTO people(oid, display_name, email, upn, dept_tag, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
@@ -281,11 +281,16 @@ class TestMo365TeamsUnit(unittest.TestCase):
             con.close()
 
             self.assertEqual(sink.sink_search("很麻烦", db_path=dbp)["count"], 1)
+            self.assertEqual(sink.sink_search("很麻烦", folder="Roadmap", favorites_only=True, db_path=dbp)["count"], 1)
+            self.assertEqual(sink.sink_search("很麻烦", folder="OtherFolder", db_path=dbp)["count"], 0)
             self.assertEqual(sink.sink_search("收到", db_path=dbp)["count"], 1)
             self.assertEqual(sink.sink_stats(days=30, by="overview", engine="duckdb", db_path=dbp)["summary"]["total_messages"], 2)
+            folder_stats = sink.sink_stats(days=30, by="folder", engine="duckdb", db_path=dbp)["rows"]
+            self.assertEqual(folder_stats[0]["folder_name"], "Roadmap")
+            self.assertEqual(folder_stats[0]["total"], 2)
             self.assertAlmostEqual(sink.sink_stats(days=30, by="latency", engine="duckdb", db_path=dbp)["rows"][0]["median_reply_min"], 5.0, places=1)
 
-            for view_name in ("v_daily_activity", "v_chat_stats", "v_person_interactions", "v_unanswered"):
+            for view_name in ("v_daily_activity", "v_chat_stats", "v_folder_stats", "v_person_interactions", "v_unanswered"):
                 self.assertEqual(sink.sink_query(f"-- view check\nSELECT COUNT(*) AS n FROM {view_name}", engine="duckdb", db_path=dbp)["count"], 1)
             for blocked in ("DELETE FROM messages", "PRAGMA database_list", "SELECT * FROM read_text('/etc/hosts')"):
                 with self.assertRaises(config.CliError):
@@ -304,7 +309,7 @@ class TestMo365TeamsUnit(unittest.TestCase):
 
         minimal_cases = [
             ["whoami"], ["refresh"], ["refresh", "--method", "headless", "--dry-run"], ["login", "--dry-run"],
-            ["skill"], ["skill", "install", "--dry-run"], ["inbox"], ["chats"], ["chats", "--unread", "--limit", "10"],
+            ["skill"], ["skill", "install", "--dry-run"], ["inbox"], ["chats"], ["chats", "--unread", "--limit", "10"], ["folders"],
             ["people", "--query", "Alice"], ["history", "--chat", "19:x@thread.v2"], ["history", "--chat", "19:x@thread.v2", "--since", "24h"],
             ["search", "--recent-chats", "5", "--query", "okr"], ["shared-links", "--chat", "19:x@thread.v2"],
             ["files", "--chat", "19:x@thread.v2"], ["download", "--chat", "19:x@thread.v2", "--message", "12345", "--dry-run"],
@@ -321,7 +326,7 @@ class TestMo365TeamsUnit(unittest.TestCase):
             ["mark-read", "--chat", "19:x@thread.v2", "--message", "12345", "--dry-run"],
             ["reply", "--chat", "19:x@thread.tacv2", "--message", "12345", "--text", "ok", "--dry-run"],
             ["sink", "sync", "--dry-run"], ["sink", "backfill", "--days", "30", "--dry-run"], ["sink", "status"],
-            ["sink", "search", "OKR"], ["sink", "stats", "--by", "latency"], ["sink", "query", "SELECT 1"],
+            ["sink", "search", "OKR", "--folder", "Roadmap", "--favorites"], ["sink", "stats", "--by", "folder"], ["sink", "stats", "--by", "latency"], ["sink", "query", "SELECT 1"],
             ["sink", "fetch", "--message", "12345", "--dry-run"], ["sink", "export", "--out", "/tmp/x.parquet", "--dry-run"],
             ["sink", "schedule", "status"], ["sink", "migrate", "--dry-run"], ["sink", "doctor"],
         ]
@@ -334,8 +339,57 @@ class TestMo365TeamsUnit(unittest.TestCase):
             blobs = os.path.join(td, "blobs")
             bdir = os.path.join(td, "backups")
 
-            # 1. Initialize at v1 and seed real message data
-            con = sink.open_sink_db(dbp)
+            # 1. Build an authentic v1 DB (chats without folder_* columns) with real message data
+            con = sqlite3.connect(dbp)
+            con.row_factory = sqlite3.Row
+            con.executescript("""
+                CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                INSERT INTO schema_meta VALUES ('schema_version', '1');
+                CREATE TABLE chats (
+                    chat_id TEXT PRIMARY KEY, account_upn TEXT NOT NULL DEFAULT '',
+                    kind TEXT NOT NULL DEFAULT 'chat', title TEXT NOT NULL DEFAULT '',
+                    topic TEXT NOT NULL DEFAULT '', other_oid TEXT NOT NULL DEFAULT '',
+                    other_email TEXT NOT NULL DEFAULT '', last_message_id TEXT NOT NULL DEFAULT '',
+                    last_message_at TEXT NOT NULL DEFAULT '', horizon_read_id TEXT NOT NULL DEFAULT '',
+                    unread INTEGER NOT NULL DEFAULT 0, sync_high_watermark_id TEXT NOT NULL DEFAULT '',
+                    sync_low_watermark_cursor TEXT NOT NULL DEFAULT '', backfill_done INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE people (
+                    oid TEXT PRIMARY KEY, display_name TEXT NOT NULL DEFAULT '',
+                    email TEXT NOT NULL DEFAULT '', upn TEXT NOT NULL DEFAULT '',
+                    dept_tag TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE messages (
+                    chat_id TEXT NOT NULL, message_id TEXT NOT NULL, account_upn TEXT NOT NULL DEFAULT '',
+                    message_type TEXT NOT NULL DEFAULT '', sender_oid TEXT NOT NULL DEFAULT '',
+                    sender_name TEXT NOT NULL DEFAULT '', from_me INTEGER NOT NULL DEFAULT 0,
+                    sent_at TEXT NOT NULL DEFAULT '', sent_ts_ms INTEGER NOT NULL DEFAULT 0,
+                    text_readable TEXT NOT NULL DEFAULT '', reply_to_id TEXT NOT NULL DEFAULT '',
+                    mentions_me INTEGER NOT NULL DEFAULT 0, mention_oids_json TEXT NOT NULL DEFAULT '[]',
+                    reactions_json TEXT NOT NULL DEFAULT '[]', reaction_count INTEGER NOT NULL DEFAULT 0,
+                    links_json TEXT NOT NULL DEFAULT '[]', link_count INTEGER NOT NULL DEFAULT 0,
+                    attachment_count INTEGER NOT NULL DEFAULT 0, has_code INTEGER NOT NULL DEFAULT 0,
+                    char_count INTEGER NOT NULL DEFAULT 0, word_count INTEGER NOT NULL DEFAULT 0,
+                    edited_at TEXT NOT NULL DEFAULT '', deleted INTEGER NOT NULL DEFAULT 0,
+                    meta_json TEXT NOT NULL DEFAULT '{}', synced_at TEXT NOT NULL DEFAULT '',
+                    PRIMARY KEY (chat_id, message_id)
+                );
+                CREATE VIRTUAL TABLE messages_fts USING fts5(text_readable, sender_name, content='messages', content_rowid='rowid', tokenize='trigram');
+                CREATE TRIGGER trg_messages_ai AFTER INSERT ON messages BEGIN
+                    INSERT INTO messages_fts(rowid, text_readable, sender_name) VALUES (new.rowid, new.text_readable, new.sender_name);
+                END;
+                CREATE TABLE attachments (
+                    attachment_id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, message_id TEXT NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'file', name TEXT NOT NULL DEFAULT '', ext TEXT NOT NULL DEFAULT '',
+                    remote_url TEXT NOT NULL DEFAULT '', share_url TEXT NOT NULL DEFAULT '',
+                    object_url TEXT NOT NULL DEFAULT '', base_url TEXT NOT NULL DEFAULT '',
+                    ams_id TEXT NOT NULL DEFAULT '', size_bytes INTEGER NOT NULL DEFAULT 0,
+                    download_state TEXT NOT NULL DEFAULT 'remote', local_path TEXT NOT NULL DEFAULT '',
+                    sha256 TEXT NOT NULL DEFAULT '', downloaded_at TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE sync_runs (run_id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL);
+            """)
             con.execute(
                 "INSERT INTO chats(chat_id, account_upn, kind, title) VALUES (?, ?, ?, ?)",
                 ("19:mig@thread.v2", "me@example.com", "chat", "Migration Test"),
@@ -356,23 +410,13 @@ class TestMo365TeamsUnit(unittest.TestCase):
             sink.upsert_messages_and_attachments(con, [rec], [])
             con.commit()
 
-            # 2. Simulate natural growth v1 -> v2 (adds column idempotently)
-            def _migrate_v1_to_v2(c: sqlite3.Connection) -> None:
-                migrations.ensure_column(c, "chats", "team_id", "TEXT NOT NULL DEFAULT ''")
-                # Calling ensure_column twice must remain idempotent
-                self.assertFalse(migrations.ensure_column(c, "chats", "team_id", "TEXT NOT NULL DEFAULT ''"))
-
-            res = migrations.ensure_schema(
-                con,
-                dbp,
-                target_version=2,
-                migrations={2: _migrate_v1_to_v2},
-                backups_dir=bdir,
-            )
+            # 2. Run REAL v1 -> v2 migration (adds folder_id, folder_name, folder_type, is_favorite + v_folder_stats)
+            res = migrations.ensure_schema(con, dbp, backups_dir=bdir)
             self.assertEqual((res["from_version"], res["to_version"], res["applied"]), (1, 2, [2]))
             self.assertTrue(res["backup_path"] and os.path.isfile(res["backup_path"]))
             self.assertEqual(stat.S_IMODE(os.stat(res["backup_path"]).st_mode), 0o600)
-            self.assertIn("team_id", migrations.table_columns(con, "chats"))
+            cols = migrations.table_columns(con, "chats")
+            self.assertTrue({"folder_id", "folder_name", "folder_type", "is_favorite"}.issubset(cols))
             self.assertEqual(migrations.read_schema_version(con), 2)
 
             # Backup itself is a valid SQLite DB containing v1 data
@@ -389,11 +433,7 @@ class TestMo365TeamsUnit(unittest.TestCase):
             self.assertEqual(ctx.exception.payload["error"], "schema_too_new")
 
             # 5. View hash refresh applies updated view SQL without touching tables
-            v_updated = migrations.refresh_views_if_changed(
-                con,
-                views_sql=migrations.VIEWS_SQL + "\n-- view bump\n",
-            )
-            self.assertTrue(v_updated)
+            self.assertTrue(migrations.refresh_views_if_changed(con, views_sql=migrations.VIEWS_SQL + "\n-- view bump\n"))
             con.close()
 
             # 6. Doctor verifies integrity, FTS rebuild & backups

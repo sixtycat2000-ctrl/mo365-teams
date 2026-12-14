@@ -12,6 +12,7 @@ from html import escape, unescape
 
 from .auth import (
     directory_list,
+    ensure_csa_token,
     identified_account,
     live_accounts,
     load_accounts,
@@ -708,6 +709,47 @@ def meeting_chat(event: dict) -> str | None:
         if chat.startswith("19:meeting_") and chat.endswith("@thread.v2"):
             return chat
     return None
+
+
+def fetch_conversation_folders(account: dict) -> list[dict]:
+    """Fetch Teams Favorites and UserCreated sidebar folders via CSA API (headless)."""
+    csa_tok = ensure_csa_token(account)
+    if not csa_tok:
+        return []
+    reg = ((account.get("region") or "apac").split("-", 1)[0]) or "apac"
+    url = f"https://teams.microsoft.com/api/csa/{reg}/api/v1/teams/users/me/conversationFolders"
+    status, raw = request_json(url, csa_tok)
+    if status == 401:
+        csa_tok = ensure_csa_token(account)
+        if csa_tok:
+            status, raw = request_json(url, csa_tok)
+    data = parse_json(status, raw, "conversationFolders")
+    folders = []
+    for f in data.get("conversationFolders") or []:
+        if not isinstance(f, dict) or f.get("isDeleted"):
+            continue
+        ftype = str(f.get("folderType") or "")
+        if ftype not in ("Favorites", "UserCreated"):
+            continue
+        raw_items = f.get("conversationFolderItems") or f.get("conversations") or []
+        conv_ids = []
+        for item in raw_items:
+            if isinstance(item, dict):
+                cid = str(item.get("conversationId") or item.get("id") or "")
+            elif isinstance(item, str):
+                cid = item
+            else:
+                cid = ""
+            if cid and not cid.endswith("@thread.tacv2"):
+                conv_ids.append(cid)
+        folders.append({
+            "id": str(f.get("id") or ""),
+            "name": str(f.get("name") or ftype),
+            "folder_type": ftype,
+            "is_favorite": ftype == "Favorites",
+            "conversation_ids": conv_ids,
+        })
+    return folders
 
 
 def fetch_calendar_meetings(session: Session, start_time, end_time, limit: int = 20, offset: int = 0) -> tuple[list[dict], int | None]:

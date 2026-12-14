@@ -96,13 +96,15 @@ def _register_sink_commands(sub, common) -> None:
     s_search.add_argument("query", help="Search phrase (uses FTS5 trigram for >=3 chars, LIKE for 1-2 chars)")
     s_search.add_argument("--chat", default="", help="Filter by conversation ID or title substring")
     s_search.add_argument("--person", default="", help="Filter by sender name substring or OID")
+    s_search.add_argument("--folder", default="", help="Filter by Teams sidebar folder name substring (e.g. Favorites, OKR2026)")
+    s_search.add_argument("--favorites", action="store_true", help="Filter to chats in your Favorites folder")
     s_search.add_argument("--since", default="", help="Relative duration (e.g. 7d, 30d) or ISO date/time")
     s_search.add_argument("--limit", type=page_limit, default=30)
     s_search.set_defaults(func=_dispatch_sink)
 
     s_stats = sink_sub.add_parser("stats", parents=[common], help="Analytics & meta-metrics powered by DuckDB")
     s_stats.add_argument("--days", type=positive_int, default=30, help="Lookback window in days (default: 30)")
-    s_stats.add_argument("--by", choices=("overview", "chat", "person", "day", "dept", "latency"), default="overview")
+    s_stats.add_argument("--by", choices=("overview", "chat", "folder", "person", "day", "dept", "latency"), default="overview")
     s_stats.add_argument("--limit", type=page_limit, default=15)
     s_stats.add_argument("--engine", choices=("duckdb", "sqlite"), default="duckdb")
     s_stats.set_defaults(func=_dispatch_sink)
@@ -335,6 +337,10 @@ def build_parser() -> argparse.ArgumentParser:
     chats.add_argument("--unread", action="store_true", help="Show only unread conversations")
     chats.add_argument("--limit", type=page_limit, default=20)
     chats.set_defaults(func=commands.cmd_chats)
+
+    folders = sub.add_parser("folders", parents=[common], help="List your Teams Favorites and custom sidebar folders")
+    folders.add_argument("--account", default="", help="Signed-in account upn, name, or unique substring")
+    folders.set_defaults(func=commands.cmd_folders)
 
     people = sub.add_parser("people", parents=[common], help="Search the Teams directory")
     people.add_argument("--account", default="", help="Signed-in account upn, name, or unique substring")

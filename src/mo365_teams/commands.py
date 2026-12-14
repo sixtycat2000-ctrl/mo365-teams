@@ -62,6 +62,7 @@ from .session import (
     exact_directory_person,
     external_thread_emails,
     fetch_calendar_meetings,
+    fetch_conversation_folders,
     load_chats,
     message_page,
     post_message,
@@ -162,6 +163,25 @@ def cmd_chats(args) -> None:
             sess.hydrate(batch)
     rows.sort(key=lambda row: row["at"], reverse=True)
     emit({"chats": [public_chat(row) for row in rows[: args.limit]]})
+
+
+def cmd_folders(args) -> None:
+    session = current_session(load_accounts(), args.account)
+    folders = fetch_conversation_folders(session.account)
+    emit({
+        "account": session.account["upn"],
+        "folders": [
+            {
+                "id": f["id"],
+                "name": f["name"],
+                "folder_type": f["folder_type"],
+                "is_favorite": f["is_favorite"],
+                "count": len(f["conversation_ids"]),
+                "conversation_ids": f["conversation_ids"],
+            }
+            for f in folders
+        ],
+    })
 
 
 def cmd_people(args) -> None:

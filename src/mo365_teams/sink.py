@@ -517,19 +517,51 @@ def run_sink_sync(
                 session.hydrate([s for s in summaries if s["kind"] == "1:1" and not s["title"]])
                 _persist_session_profiles(con, session)
 
+                # 1b. Sync sidebar Favorites & UserCreated folders (1 CSA API call, graceful fallback)
+                folder_map: dict[str, dict] = {}
+                folders_synced = 0
+                try:
+                    raw_folders = sess_mod.fetch_conversation_folders(session.account)
+                    api_calls += 1
+                    folders_synced = len(raw_folders)
+                    for f in raw_folders:
+                        for cid in f["conversation_ids"]:
+                            # Keep UserCreated folder name if a chat is also in Favorites, while preserving is_favorite=1
+                            prev_f = folder_map.get(cid)
+                            if prev_f is None:
+                                folder_map[cid] = {
+                                    "folder_id": f["id"],
+                                    "folder_name": f["name"],
+                                    "folder_type": f["folder_type"],
+                                    "is_favorite": 1 if f["is_favorite"] else 0,
+                                }
+                            else:
+                                if f["is_favorite"]:
+                                    prev_f["is_favorite"] = 1
+                                if f["folder_type"] == "UserCreated":
+                                    prev_f["folder_id"] = f["id"]
+                                    prev_f["folder_name"] = f["name"]
+                                    prev_f["folder_type"] = f["folder_type"]
+                except config.CliError:
+                    raw_folders = []
+
                 reconcile_cutoff = datetime.now(timezone.utc) - timedelta(hours=reconcile_hours) if reconcile_hours > 0 else None
                 changed = []
+                seen_cids = set()
                 now_iso = _now_iso()
                 for s in summaries:
                     cid = s["id"]
+                    seen_cids.add(cid)
                     prev_hw = str((existing_chats.get(cid) or {}).get("sync_high_watermark_id") or "")
                     last_id, last_at = str(s.get("last_message_id") or ""), str(s.get("at") or "")
+                    finfo = folder_map.get(cid)
                     con.execute(
                         """
                         INSERT INTO chats (
                             chat_id, account_upn, kind, title, topic, other_oid, other_email,
-                            last_message_id, last_message_at, horizon_read_id, unread, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            last_message_id, last_message_at, horizon_read_id, unread,
+                            folder_id, folder_name, folder_type, is_favorite, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(chat_id) DO UPDATE SET
                             account_upn = excluded.account_upn,
                             kind = excluded.kind,
@@ -541,10 +573,25 @@ def run_sink_sync(
                             last_message_at = excluded.last_message_at,
                             horizon_read_id = excluded.horizon_read_id,
                             unread = excluded.unread,
+                            folder_id = CASE WHEN ? = 1 THEN excluded.folder_id ELSE chats.folder_id END,
+                            folder_name = CASE WHEN ? = 1 THEN excluded.folder_name ELSE chats.folder_name END,
+                            folder_type = CASE WHEN ? = 1 THEN excluded.folder_type ELSE chats.folder_type END,
+                            is_favorite = CASE WHEN ? = 1 THEN excluded.is_favorite ELSE chats.is_favorite END,
                             updated_at = excluded.updated_at
                         """,
-                        (cid, account_upn, s["kind"], s["title"], s["topic"], s["other_oid"], s["email"],
-                         last_id, last_at, s["horizon_read_id"], 1 if s["unread"] else 0, now_iso),
+                        (
+                            cid, account_upn, s["kind"], s["title"], s["topic"], s["other_oid"], s["email"],
+                            last_id, last_at, s["horizon_read_id"], 1 if s["unread"] else 0,
+                            finfo["folder_id"] if finfo else "",
+                            finfo["folder_name"] if finfo else "",
+                            finfo["folder_type"] if finfo else "",
+                            finfo["is_favorite"] if finfo else 0,
+                            now_iso,
+                            1 if folders_synced else 0,
+                            1 if folders_synced else 0,
+                            1 if folders_synced else 0,
+                            1 if folders_synced else 0,
+                        ),
                     )
                     needs_pull = False
                     if force or not prev_hw:
@@ -559,6 +606,60 @@ def run_sink_sync(
                             needs_pull = True
                     if needs_pull:
                         changed.append((cid, prev_hw, reconcile_cutoff is not None))
+
+                # Also tag & include any Favorites/UserCreated folder chats outside top-N recent conversations
+                if folders_synced:
+                    for cid, finfo in folder_map.items():
+                        if cid in seen_cids:
+                            continue
+                        prev = existing_chats.get(cid)
+                        if prev:
+                            con.execute(
+                                """
+                                UPDATE chats
+                                SET folder_id = ?, folder_name = ?, folder_type = ?, is_favorite = ?, updated_at = ?
+                                WHERE chat_id = ?
+                                """,
+                                (finfo["folder_id"], finfo["folder_name"], finfo["folder_type"], finfo["is_favorite"], now_iso, cid),
+                            )
+                        else:
+                            # Fetch conversation summary once so folder chats outside recent-60 are indexed too
+                            try:
+                                conv = session.get(config.conversation_route(cid, account=session.account))
+                                api_calls += 1
+                                s = session.summarize(conv)
+                                session.hydrate([s])
+                                horizon_raw = str((conv.get("properties") or {}).get("consumptionhorizon") or "")
+                                h_id = horizon_raw.split(";", 1)[0] if horizon_raw else ""
+                                con.execute(
+                                    """
+                                    INSERT OR IGNORE INTO chats (
+                                        chat_id, account_upn, kind, title, topic, other_oid, other_email,
+                                        last_message_id, last_message_at, horizon_read_id, unread,
+                                        folder_id, folder_name, folder_type, is_favorite, updated_at
+                                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                    """,
+                                    (
+                                        cid, account_upn, s["kind"], s["title"], s["topic"], s["other_oid"], s["email"],
+                                        str(s.get("last_message_id") or ""), str(s.get("at") or ""), h_id,
+                                        1 if s["unread"] else 0,
+                                        finfo["folder_id"], finfo["folder_name"], finfo["folder_type"], finfo["is_favorite"],
+                                        now_iso,
+                                    ),
+                                )
+                                if s.get("last_message_id") or s.get("at"):
+                                    changed.append((cid, "", False))
+                            except config.CliError:
+                                pass
+                    # Clear stale folder tags on older DB chats no longer in any folder
+                    active_folder_cids = set(folder_map.keys())
+                    for existing_cid in existing_chats:
+                        if existing_cid not in active_folder_cids and existing_cid not in seen_cids:
+                            con.execute(
+                                "UPDATE chats SET folder_id='', folder_name='', folder_type='', is_favorite=0 WHERE chat_id=? AND (folder_name != '' OR is_favorite != 0)",
+                                (existing_cid,),
+                            )
+                    _persist_session_profiles(con, session)
                 con.commit()
 
                 def pull_chat(item):
@@ -644,6 +745,7 @@ def run_sink_sync(
                     **plan, "run_id": run_id, "status": "ok", "account": account_upn,
                     "chats_scanned": chats_scanned, "chats_changed": len(changed), "chats_updated": chats_updated,
                     "messages_upserted": msgs_upserted, "attachments_indexed": atts_indexed,
+                    "folders_synced": folders_synced,
                     "api_calls": api_calls, "duration_ms": duration_ms, "chat_errors": chat_errors,
                 }
             except config.CliError as exc:
@@ -842,6 +944,8 @@ def sink_search(
     query: str,
     chat: str = "",
     person: str = "",
+    folder: str = "",
+    favorites_only: bool = False,
     since: str = "",
     limit: int = 30,
     db_path: str | None = None,
@@ -870,6 +974,11 @@ def sink_search(
         if person:
             where.append("(lower(m.sender_name) LIKE ? OR lower(m.sender_oid) = ?)")
             params.extend([f"%{person.casefold()}%", person.casefold()])
+        if folder:
+            where.append("lower(COALESCE(c.folder_name, '')) LIKE ?")
+            params.append(f"%{folder.casefold()}%")
+        if favorites_only:
+            where.append("COALESCE(c.is_favorite, 0) = 1")
         if since:
             cutoff = config.parse_since_cutoff(since)
             if cutoff is not None:
@@ -879,8 +988,9 @@ def sink_search(
         rows = [
             dict(r) for r in con.execute(
                 f"""
-                SELECT m.chat_id, COALESCE(c.title, m.chat_id) AS chat_title, m.message_id,
-                       m.sent_at, m.sender_name, m.sender_oid, m.from_me, m.mentions_me,
+                SELECT m.chat_id, COALESCE(c.title, m.chat_id) AS chat_title,
+                       COALESCE(c.folder_name, '') AS folder_name, COALESCE(c.is_favorite, 0) AS is_favorite,
+                       m.message_id, m.sent_at, m.sender_name, m.sender_oid, m.from_me, m.mentions_me,
                        m.attachment_count, m.text_readable
                 {from_sql}
                 WHERE {' AND '.join(where)}
@@ -898,6 +1008,7 @@ def sink_search(
         "messages": [
             {
                 "id": r["message_id"], "chat": r["chat_id"], "chat_title": r["chat_title"],
+                "folder": r["folder_name"], "is_favorite": bool(r["is_favorite"]),
                 "sent_at": r["sent_at"], "sender": r["sender_name"],
                 "from_me": bool(r["from_me"]), "mentions_me": bool(r["mentions_me"]),
                 "attachment_count": r["attachment_count"], "text": r["text_readable"],
@@ -931,14 +1042,29 @@ def _open_duckdb_attached(db_path: str, lock_external: bool = False):
         GROUP BY day_utc ORDER BY day_utc DESC;
 
         CREATE TEMP VIEW v_chat_stats AS
-        SELECT c.chat_id, c.title, c.kind, c.unread, COUNT(m.message_id) AS stored_messages,
+        SELECT c.chat_id, c.title, c.kind, c.folder_name, c.is_favorite, c.unread, COUNT(m.message_id) AS stored_messages,
                SUM(CASE WHEN m.from_me = 1 THEN 1 ELSE 0 END) AS sent_messages,
                SUM(CASE WHEN m.from_me = 0 THEN 1 ELSE 0 END) AS received_messages,
                SUM(m.attachment_count) AS attachment_count,
                MAX(m.sent_at) AS latest_stored_at, c.last_message_at
         FROM chats c LEFT JOIN messages m ON m.chat_id = c.chat_id AND m.deleted = 0
-        GROUP BY c.chat_id, c.title, c.kind, c.unread, c.last_message_at
+        GROUP BY c.chat_id, c.title, c.kind, c.folder_name, c.is_favorite, c.unread, c.last_message_at
         ORDER BY COALESCE(MAX(m.sent_at), c.last_message_at) DESC;
+
+        CREATE TEMP VIEW v_folder_stats AS
+        SELECT COALESCE(NULLIF(c.folder_name, ''), CASE WHEN c.is_favorite = 1 THEN 'Favorites' ELSE '(ungrouped)' END) AS folder_name,
+               MAX(c.folder_type) AS folder_type,
+               MAX(c.is_favorite) AS is_favorite,
+               COUNT(DISTINCT c.chat_id) AS chat_count,
+               SUM(CASE WHEN c.unread = 1 THEN 1 ELSE 0 END) AS unread_chats,
+               COUNT(m.message_id) AS stored_messages,
+               SUM(CASE WHEN m.from_me = 1 THEN 1 ELSE 0 END) AS sent_messages,
+               SUM(CASE WHEN m.from_me = 0 THEN 1 ELSE 0 END) AS received_messages,
+               SUM(COALESCE(m.attachment_count, 0)) AS attachment_count,
+               MAX(COALESCE(m.sent_at, c.last_message_at)) AS last_active_at
+        FROM chats c LEFT JOIN messages m ON m.chat_id = c.chat_id AND m.deleted = 0
+        GROUP BY 1
+        ORDER BY is_favorite DESC, stored_messages DESC;
 
         CREATE TEMP VIEW v_person_interactions AS
         SELECT m.sender_oid, COALESCE(NULLIF(p.display_name, ''), m.sender_name) AS name,
@@ -951,7 +1077,7 @@ def _open_duckdb_attached(db_path: str, lock_external: bool = False):
         ORDER BY message_count DESC;
 
         CREATE TEMP VIEW v_unanswered AS
-        SELECT c.chat_id, c.title, c.kind, m.message_id, m.sender_name, m.sent_at, m.mentions_me,
+        SELECT c.chat_id, c.title, c.kind, c.folder_name, c.is_favorite, m.message_id, m.sender_name, m.sent_at, m.mentions_me,
                substr(m.text_readable, 1, 180) AS preview
         FROM messages m JOIN chats c ON c.chat_id = m.chat_id
         WHERE m.deleted = 0 AND m.from_me = 0 AND (m.mentions_me = 1 OR c.kind = '1:1')
@@ -1074,6 +1200,22 @@ def sink_stats(days: int = 30, by: str = "overview", limit: int = 15, engine: st
             FROM messages m LEFT JOIN people p ON p.oid = m.sender_oid
             WHERE m.deleted = 0 AND m.from_me = 0 AND m.sent_ts_ms >= {cutoff_ms}
             GROUP BY name, email, dept_tag ORDER BY total DESC
+        """)
+        return {"days": days, "by": by, "engine": eng, "rows": rows}
+    if by == "folder":
+        rows = run_sql(f"""
+            SELECT COALESCE(NULLIF(c.folder_name, ''), CASE WHEN c.is_favorite = 1 THEN 'Favorites' ELSE '(ungrouped)' END) AS folder_name,
+                   MAX(COALESCE(c.is_favorite, 0)) AS is_favorite,
+                   COUNT(DISTINCT c.chat_id) AS chats,
+                   COUNT(m.message_id) AS total,
+                   SUM(CASE WHEN m.from_me = 1 THEN 1 ELSE 0 END) AS sent,
+                   SUM(CASE WHEN m.from_me = 0 THEN 1 ELSE 0 END) AS received,
+                   SUM(COALESCE(m.attachment_count, 0)) AS attachments,
+                   MAX(COALESCE(m.sent_at, c.last_message_at)) AS last_at
+            FROM chats c
+            LEFT JOIN messages m ON m.chat_id = c.chat_id AND m.deleted = 0 AND m.sent_ts_ms >= {cutoff_ms}
+            GROUP BY folder_name
+            ORDER BY is_favorite DESC, total DESC
         """)
         return {"days": days, "by": by, "engine": eng, "rows": rows}
     if by == "dept":
@@ -1417,7 +1559,11 @@ def cmd_sink(args) -> None:
     if action == "status":
         formatting.emit(sink_status())
     if action == "search":
-        formatting.emit(sink_search(query=args.query, chat=args.chat, person=args.person, since=args.since, limit=args.limit))
+        formatting.emit(sink_search(
+            query=args.query, chat=args.chat, person=args.person,
+            folder=args.folder, favorites_only=args.favorites,
+            since=args.since, limit=args.limit,
+        ))
     if action == "stats":
         formatting.emit(sink_stats(days=args.days, by=args.by, limit=args.limit, engine=args.engine))
     if action == "query":

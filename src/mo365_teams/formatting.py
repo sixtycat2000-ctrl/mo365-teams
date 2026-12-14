@@ -872,6 +872,15 @@ def format_text_output(payload) -> str:
             + (f" | chat={m['chat']}" if m.get("chat") else "")
             for m in meetings
         ) or "(no meetings)"
+    if "folders" in payload:
+        folders = payload.get("folders") or []
+        if not folders:
+            return "(no folders)"
+        lines = [f"Account: {payload.get('account', '')} | Folders: {len(folders)}"]
+        for f in folders:
+            star = "*" if f.get("is_favorite") else "-"
+            lines.append(f"  {star} {f.get('name')} ({f.get('folder_type')}) | chats={f.get('count', 0)}")
+        return "\n".join(lines)
     if "teams" in payload:
         lines = []
         for team in payload.get("teams") or []:

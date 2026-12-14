@@ -488,26 +488,35 @@ def headless_oauth_exchange(
         ic3_tok = body.get("access_token") or ""
         rt = body.get("refresh_token") or ""
         mt_tok = ""
+        csa_tok = ""
         if rt:
             try:
-                mreq = urllib.request.Request(
-                    token_url,
-                    data=urllib.parse.urlencode({
-                        "client_id": client_id,
-                        "grant_type": "refresh_token",
-                        "refresh_token": rt,
-                        "scope": "https://api.spaces.skype.com/.default offline_access",
-                    }).encode("ascii"),
-                    headers={"Content-Type": "application/x-www-form-urlencoded", "Origin": origin, "User-Agent": ua},
-                    method="POST",
-                )
-                mstatus, mraw = urlopen_with_retry(mreq, timeout=timeout_sec, retryable=False)
-                if mstatus == 200:
-                    mt_tok = json.loads(mraw.decode("utf-8")).get("access_token") or ""
+                for scope, target_key in (
+                    ("https://api.spaces.skype.com/.default offline_access", "mt"),
+                    ("https://chatsvcagg.teams.microsoft.com/.default offline_access", "csa"),
+                ):
+                    mreq = urllib.request.Request(
+                        token_url,
+                        data=urllib.parse.urlencode({
+                            "client_id": client_id,
+                            "grant_type": "refresh_token",
+                            "refresh_token": rt,
+                            "scope": scope,
+                        }).encode("ascii"),
+                        headers={"Content-Type": "application/x-www-form-urlencoded", "Origin": origin, "User-Agent": ua},
+                        method="POST",
+                    )
+                    mstatus, mraw = urlopen_with_retry(mreq, timeout=timeout_sec, retryable=False)
+                    if mstatus == 200:
+                        tok_val = json.loads(mraw.decode("utf-8")).get("access_token") or ""
+                        if target_key == "mt":
+                            mt_tok = tok_val
+                        else:
+                            csa_tok = tok_val
             finally:
                 rt = ""
         if ic3_tok:
-            return ic3_tok, mt_tok
+            return ic3_tok, mt_tok, csa_tok
 
     raise CliError({
         "error": "refresh_failed",
@@ -554,7 +563,7 @@ def refresh_headless(account_hint: str = "", timeout_sec: int = 20, dry_run: boo
     upn_hint = (target["upn"] if target else "") or PREFERRED_UPN
     region = (target["region"] if target else "") or "apac-02"
 
-    ic3_tok, mt_tok = headless_oauth_exchange(sso_cookie_hdr, tid, client_id, upn=upn_hint, timeout_sec=timeout_sec)
+    ic3_tok, mt_tok, csa_tok = headless_oauth_exchange(sso_cookie_hdr, tid, client_id, upn=upn_hint, timeout_sec=timeout_sec)
     ic3_claims = jwt_claims(ic3_tok)
     upn = ic3_claims.get("upn") or ic3_claims.get("preferred_username") or ic3_claims.get("unique_name") or upn_hint
     me = str(ic3_claims.get("oid") or (target["me"] if target else "") or "").lower()
@@ -565,6 +574,7 @@ def refresh_headless(account_hint: str = "", timeout_sec: int = 20, dry_run: boo
         "region": region,
         "ic3": ic3_tok,
         "mt": mt_tok,
+        "csa": csa_tok,
         "cached_at": int(time.time()),
     }
     save_token_cache(cached)
@@ -574,7 +584,24 @@ def refresh_headless(account_hint: str = "", timeout_sec: int = 20, dry_run: boo
         "account": upn,
         "chat_expires_in_min": minutes_left(ic3_claims),
         "profile_expires_in_min": minutes_left(jwt_claims(mt_tok)) if mt_tok else None,
+        "csa_expires_in_min": minutes_left(jwt_claims(csa_tok)) if csa_tok else None,
     }
+
+
+def ensure_csa_token(account: dict) -> str:
+    """Return a live chatsvcagg (CSA) bearer token from cache or headless PKCE."""
+    upn_key = (account.get("upn") or "").casefold()
+    cached = load_token_cache().get(upn_key) or {}
+    csa_tok = cached.get("csa") or ""
+    if csa_tok:
+        try:
+            if minutes_left(jwt_claims(csa_tok)) > 2:
+                return csa_tok
+        except (ValueError, json.JSONDecodeError, IndexError):
+            pass
+    refresh_headless(account_hint=account.get("upn") or "")
+    refreshed = load_token_cache().get(upn_key) or {}
+    return refreshed.get("csa") or ""
 
 
 # --- Account assembly, selection & health ---

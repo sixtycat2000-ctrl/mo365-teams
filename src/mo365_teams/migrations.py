@@ -20,7 +20,7 @@ from typing import Callable
 
 from .config import CliError
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 TABLES_SQL = """
 PRAGMA journal_mode = WAL;
@@ -45,6 +45,10 @@ CREATE TABLE IF NOT EXISTS chats (
     last_message_at TEXT NOT NULL DEFAULT '',
     horizon_read_id TEXT NOT NULL DEFAULT '',
     unread INTEGER NOT NULL DEFAULT 0,
+    folder_id TEXT NOT NULL DEFAULT '',
+    folder_name TEXT NOT NULL DEFAULT '',
+    folder_type TEXT NOT NULL DEFAULT '',
+    is_favorite INTEGER NOT NULL DEFAULT 0,
     sync_high_watermark_id TEXT NOT NULL DEFAULT '',
     sync_low_watermark_cursor TEXT NOT NULL DEFAULT '',
     backfill_done INTEGER NOT NULL DEFAULT 0,
@@ -53,6 +57,7 @@ CREATE TABLE IF NOT EXISTS chats (
 
 CREATE INDEX IF NOT EXISTS idx_chats_account ON chats(account_upn);
 CREATE INDEX IF NOT EXISTS idx_chats_last_at ON chats(last_message_at DESC);
+CREATE INDEX IF NOT EXISTS idx_chats_folder ON chats(folder_name, is_favorite);
 
 CREATE TABLE IF NOT EXISTS people (
     oid TEXT PRIMARY KEY,
@@ -187,6 +192,8 @@ SELECT
     c.chat_id,
     c.title,
     c.kind,
+    c.folder_name,
+    c.is_favorite,
     c.unread,
     COUNT(m.message_id) AS stored_messages,
     SUM(CASE WHEN m.from_me = 1 THEN 1 ELSE 0 END) AS sent_messages,
@@ -198,6 +205,24 @@ FROM chats c
 LEFT JOIN messages m ON m.chat_id = c.chat_id AND m.deleted = 0
 GROUP BY c.chat_id
 ORDER BY COALESCE(MAX(m.sent_at), c.last_message_at) DESC;
+
+DROP VIEW IF EXISTS v_folder_stats;
+CREATE VIEW v_folder_stats AS
+SELECT
+    COALESCE(NULLIF(c.folder_name, ''), CASE WHEN c.is_favorite = 1 THEN 'Favorites' ELSE '(ungrouped)' END) AS folder_name,
+    MAX(c.folder_type) AS folder_type,
+    MAX(c.is_favorite) AS is_favorite,
+    COUNT(DISTINCT c.chat_id) AS chat_count,
+    SUM(CASE WHEN c.unread = 1 THEN 1 ELSE 0 END) AS unread_chats,
+    COUNT(m.message_id) AS stored_messages,
+    SUM(CASE WHEN m.from_me = 1 THEN 1 ELSE 0 END) AS sent_messages,
+    SUM(CASE WHEN m.from_me = 0 THEN 1 ELSE 0 END) AS received_messages,
+    SUM(COALESCE(m.attachment_count, 0)) AS attachment_count,
+    MAX(COALESCE(m.sent_at, c.last_message_at)) AS last_active_at
+FROM chats c
+LEFT JOIN messages m ON m.chat_id = c.chat_id AND m.deleted = 0
+GROUP BY COALESCE(NULLIF(c.folder_name, ''), CASE WHEN c.is_favorite = 1 THEN 'Favorites' ELSE '(ungrouped)' END)
+ORDER BY is_favorite DESC, stored_messages DESC;
 
 DROP VIEW IF EXISTS v_person_interactions;
 CREATE VIEW v_person_interactions AS
@@ -222,6 +247,8 @@ SELECT
     c.chat_id,
     c.title,
     c.kind,
+    c.folder_name,
+    c.is_favorite,
     m.message_id,
     m.sender_name,
     m.sent_at,
@@ -244,11 +271,20 @@ ORDER BY m.sent_ts_ms DESC;
 
 VIEWS_HASH = hashlib.sha256(VIEWS_SQL.encode("utf-8")).hexdigest()[:16]
 
+
+def _migrate_v1_to_v2(con: sqlite3.Connection) -> None:
+    """Add sidebar folder & favorites grouping columns to chats."""
+    ensure_column(con, "chats", "folder_id", "TEXT NOT NULL DEFAULT ''")
+    ensure_column(con, "chats", "folder_name", "TEXT NOT NULL DEFAULT ''")
+    ensure_column(con, "chats", "folder_type", "TEXT NOT NULL DEFAULT ''")
+    ensure_column(con, "chats", "is_favorite", "INTEGER NOT NULL DEFAULT 0")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_chats_folder ON chats(folder_name, is_favorite)")
+
+
 # Ordered migration registry: target_version -> callable(sqlite3.Connection)
-# Example for future natural growth:
-#   def _migrate_v1_to_v2(con: sqlite3.Connection) -> None:
-#       ensure_column(con, "chats", "team_id", "TEXT NOT NULL DEFAULT ''")
-MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {}
+MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
+    2: _migrate_v1_to_v2,
+}
 
 
 def _now_iso() -> str:

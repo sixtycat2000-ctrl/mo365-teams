@@ -9,8 +9,8 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from mo365_teams import config, sink
-from mo365_teams.cadence import interval_minutes, replay
+from ms_teams import config, sink
+from ms_teams.cadence import interval_minutes, replay
 
 
 class OfflineTests(unittest.TestCase):

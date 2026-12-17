@@ -3,8 +3,8 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "mo365-teams"
-version = "1.7.1"
+name = "ms-teams"
+version = "1.9.0"
 description = "macOS Microsoft 365 Teams CLI with headless silent refresh, embedded AI agent skill, and local SQLite FTS5 + DuckDB analytics sink."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -15,7 +15,7 @@ dependencies = [
 ]
 
 [project.scripts]
-mo365-teams = "mo365_teams.cli:main"
+ms-teams = "ms_teams.cli:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/mo365_teams"]
+packages = ["src/ms_teams"]

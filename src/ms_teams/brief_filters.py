@@ -62,7 +62,7 @@ def _resolve_sender(con: Any, raw_sender: str) -> tuple[str, list[Any]]:
     return "LOWER(m.sender_name) = LOWER(?)", [sender]
 
 
-def _resolve_scope(con, value):
+def _resolve_scope(con, value, *, prefer=False, now=None):
     """Choose a unique chat or sender only with positive evidence."""
     name = value.strip()
     if not name:
@@ -97,6 +97,63 @@ def _resolve_scope(con, value):
         except CliError as exc:
             if exc.payload["error"] != "no_chat":
                 raise
+    if not cid and len(name) >= 2:
+        matches = con.execute(
+            """SELECT chat_id,title FROM chats WHERE instr(lower(title),lower(?))>0
+            ORDER BY is_favorite DESC,last_message_at DESC""",
+            (name,),
+        ).fetchall()
+        if len(matches) > 1:
+            items = [{"chat": r[0], "title": r[1]} for r in matches]
+            if prefer:
+                from . import ledger, personal
+
+                account = ledger.account_for(con, "")
+                scores = con.execute(
+                    personal.PREFERENCES + " SELECT * FROM preferred",
+                    dict(
+                        account=account,
+                        now=int(now.timestamp() * 1000),
+                        history=personal.cutoff("30d", now),
+                    ),
+                )
+                ranking = {r["chat"]: dict(r) for r in scores}
+                for item in items:
+                    pref = ranking.get(item["chat"], {})
+                    item.update(
+                        {
+                            k: pref.get(k, 0)
+                            for k in ("active_days", "my_replies", "my_messages")
+                        }
+                    )
+                items.sort(
+                    key=lambda item: ranking.get(item["chat"], {}).get(
+                        "rank", len(ranking) + 1
+                    )
+                )
+                active = [i for i in items if i["my_messages"]]
+                if len(active) == 1:
+                    return (
+                        "m.chat_id = ?",
+                        [active[0]["chat"]],
+                        {
+                            "chat": active[0]["title"],
+                            "match": "only_participating_group_30d",
+                            "candidates": len(items),
+                            "active_days": active[0]["active_days"],
+                            "my_replies": active[0]["my_replies"],
+                        },
+                    )
+            raise CliError(
+                {
+                    "error": "ambiguous",
+                    "message": "Choose the exact chat.",
+                    "matches": items[:20],
+                },
+                2,
+            )
+        if matches:
+            cid = matches[0][0]
     if cid:
         title = con.execute(
             "SELECT title FROM chats WHERE chat_id=?", (cid,)
@@ -155,7 +212,14 @@ def build_filters(
             raise CliError(
                 {"error": "scope", "message": "Use --scope alone or --chat/--sender."}
             )
-        clause, values, resolved = _resolve_scope(con, args.scope)
+        clause, values, resolved = _resolve_scope(
+            con,
+            args.scope,
+            prefer=bool(
+                getattr(args, "name", None) and not getattr(args, "live", False)
+            ),
+            now=now,
+        )
         clauses.append(clause)
         params.extend(values)
     chat = getattr(args, "chat", "") or ""
@@ -169,17 +233,28 @@ def build_filters(
         clauses.append(clause)
         params.extend(sender_params)
 
+    if getattr(args, "replies_to_me", False):
+        clauses.append("""m.from_me=0 AND EXISTS (SELECT 1 FROM messages p WHERE p.chat_id=m.chat_id
+           AND p.account_upn=m.account_upn AND p.message_id=m.reply_to_id AND p.from_me=1)""")
     if getattr(args, "me", False):
         clauses.append("m.from_me = 1")
 
     if getattr(args, "mentions", False) or action in ("attention", "pending"):
         clauses.append("m.mentions_me = 1")
 
-    if getattr(args, "files", False):
+    if getattr(args, "files", False) or "file" in getattr(args, "has", ()):
         clauses.append("m.attachment_count > 0")
 
+    if "link" in getattr(args, "has", ()):
+        clauses.append("m.link_count > 0")
+
     contains = getattr(args, "contains", "") or ""
-    if contains:
+    if getattr(args, "cmd", None) == "search" and len(contains) >= 3:
+        clauses.append(
+            "m.rowid IN (SELECT rowid FROM messages_fts WHERE text_readable MATCH ?)"
+        )
+        params.append('"' + contains.replace('"', '""') + '"')
+    elif contains:
         clauses.append("INSTR(LOWER(COALESCE(m.text_readable, '')), LOWER(?)) > 0")
         params.append(contains)
 

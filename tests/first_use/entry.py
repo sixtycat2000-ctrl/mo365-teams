@@ -8,10 +8,10 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(root / "src"))
-os.environ["MO365_TEAMS_SINK_DB"] = str(root / "fixture.db")
+os.environ["MS_TEAMS_SINK_DB"] = str(root / "fixture.db")
 os.environ["TZ"] = "Asia/Shanghai"
 time.tzset()
-from mo365_teams import cli, config, sink
+from ms_teams import cli, config, sink
 
 
 class Clock(datetime):
@@ -42,6 +42,10 @@ if args:
                 "pending",
                 "count",
             }
+        )
+        or (
+            parsed.cmd in {"messages", "mentions", "pending", "search", "stats"}
+            and getattr(parsed, "live", None) is False
         )
         or (parsed.cmd == "skill" and parsed.skill_action == "show")
     ):

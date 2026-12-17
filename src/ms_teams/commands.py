@@ -11,6 +11,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
+from . import ledger
 from .auth import (
     account_name,
     account_public,
@@ -153,6 +154,8 @@ def cmd_chats(args) -> None:
         preferred = next((a for a in live if is_preferred_upn(a["upn"])), None)
         account_query = (preferred or (live[0] if live else accounts[0]))["upn"]
     rows = resolve_chats(accounts, args.query, account_query)
+    if getattr(args, "groups_only", False):
+        rows = [r for r in rows if r["kind"] == "chat" and r["id"] != "48:notes"]
     if getattr(args, "unread", False):
         rows = [row for row in rows if row.get("unread")]
         by_sess = {}
@@ -189,6 +192,18 @@ def cmd_people(args) -> None:
 
 
 def cmd_send(args) -> None:
+    if getattr(args,"recipient",None):
+        if args.to or args.chat or args.person:
+            raise CliError({"error":"recipient","message":"Use one recipient selector."})
+        args.to=args.recipient
+    if getattr(args,"body",None) is not None:
+        if args.text:
+            raise CliError({"error":"text","message":"Pass the message once."})
+        args.text=args.body
+    if args.to.strip().casefold() in ("me","self","我自己","自己"):
+        if args.chat:
+            raise CliError({"error":"recipient","message":"Use one recipient selector."})
+        args.chat,args.to="48:notes",""
     text = read_text_arg(args.text).strip("\n")
     files = args.file or []
     mention_queries = getattr(args, "mention", None) or []
@@ -317,6 +332,8 @@ def cmd_send(args) -> None:
         if message_id:
             entry["id"] = message_id
         sent.append(entry)
+    if sent:
+        result["local_origin"]=ledger.record(args,session.account["upn"],target["id"],sent[-1].get("id"),reply_to_id)
     result["messages"] = sent
     emit(result)
 
@@ -593,7 +610,7 @@ def cmd_recent_teams(args) -> None:
 
 def cmd_channels(args) -> None:
     if not OID_RE.fullmatch(args.team):
-        raise CliError({"error": "team_id", "message": "Use a Teams group ID, for example from mo365-teams recent-teams."})
+        raise CliError({"error": "team_id", "message": "Use a Teams group ID, for example from ms-teams recent-teams."})
     session = current_session(load_accounts(), args.account)
     data = session.get(f"{middle_tier(session)}/beta/teams/{args.team}/channels", which="mt")
     if not isinstance(data, list):
@@ -914,4 +931,5 @@ def cmd_message_action(args) -> None:
             payload["mentions"] = [{"itemid": i["itemid"], "name": i["displayName"], "mri": i["mri"]} for i in mentions]
         if message_id:
             payload["id"] = message_id
+        payload["local_origin"]=ledger.record(args,session.account["upn"],chat,message_id,message)
         emit(payload)

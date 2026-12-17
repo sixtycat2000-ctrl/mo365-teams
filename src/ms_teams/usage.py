@@ -1,5 +1,6 @@
 """Scheduled sync telemetry. Keep counts, never request/response contents."""
 
+import json
 import os
 import sqlite3
 import sys
@@ -9,7 +10,7 @@ from datetime import datetime, timezone
 
 from . import config, http
 
-ENV = "MO365_TEAMS_METER_FROM"
+ENV = "MS_TEAMS_METER_FROM"
 SCHEMA = """CREATE TABLE IF NOT EXISTS scheduled_ticks (
     id INTEGER PRIMARY KEY, activated INTEGER NOT NULL, started INTEGER NOT NULL,
     adaptive INTEGER NOT NULL, status TEXT NOT NULL, interval_min INTEGER,
@@ -21,7 +22,7 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS scheduled_ticks (
 def measure(sync, path, activated, **kwargs):
     """Wrap one LaunchAgent process, including worker threads and failed attempts."""
     started = int(time.time())
-    before = http.api_attempts()
+    before = http.api_breakdown()
     result = {}
     status = "error"
     try:
@@ -33,7 +34,9 @@ def measure(sync, path, activated, **kwargs):
             status = "auth_required"
         raise
     finally:
-        attempts = http.api_attempts() - before
+        categories = http.api_breakdown() - before
+        attempts = sum(categories.values())
+        result["attempts_by_purpose"] = dict(categories)
         result["api_attempts"] = attempts
         try:
             con = sqlite3.connect("file:" + path + "?mode=rw", uri=True, timeout=3)
@@ -55,6 +58,12 @@ def measure(sync, path, activated, **kwargs):
                         int(result.get("folder_cache_hit", False)),
                         result.get("profile_lookups_skipped", 0),
                     ),
+                )
+                con.execute("""CREATE TABLE IF NOT EXISTS tick_costs(
+                    tick_id INTEGER PRIMARY KEY, purposes TEXT NOT NULL)""")
+                con.execute(
+                    "INSERT INTO tick_costs VALUES(last_insert_rowid(),?)",
+                    (json.dumps(dict(categories)),),
                 )
                 con.commit()
             finally:
@@ -83,6 +92,35 @@ def report(path, days=7, *, activated=None, now=None):
     con.row_factory = sqlite3.Row
     try:
         con.execute("BEGIN")
+        tables = {
+            r[0]
+            for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        costs = Counter()
+        measured_ticks = 0
+        if "tick_costs" in tables:
+            for row in con.execute(
+                """SELECT purposes FROM tick_costs c JOIN scheduled_ticks t ON c.tick_id=t.id
+                WHERE t.adaptive=1 AND t.started BETWEEN ? AND ?""",
+                (now - days * 86400, now),
+            ):
+                measured_ticks += 1
+                costs.update(json.loads(row[0]))
+        pages = {}
+        if "page_observations" in tables:
+            pages = dict(
+                con.execute(
+                    """SELECT count(*) AS observed_polls, coalesce(sum(pages),0) AS pages,
+                coalesce(sum(pages>1 AND first_changed=0),0) AS potential_early_stops,
+                coalesce(sum(pages>1 AND first_changed=0 AND later_changed>0),0) AS would_miss_changes,
+                coalesce(sum(pages>1 AND first_changed=0 AND later_pulls>0),0) AS would_miss_pulls,
+                coalesce(sum(recovery),0) AS recovery_runs,
+                coalesce(sum(gaps),0) AS unfinished_chat_windows
+                FROM page_observations p JOIN sync_runs r ON p.run_id=r.run_id
+                WHERE r.mode='scheduled' AND r.started_at BETWEEN ? AND ?""",
+                    (_utc(now - days * 86400), _utc(now)),
+                ).fetchone()
+            )
         rows = []
         if con.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='scheduled_ticks'"
@@ -144,6 +182,11 @@ def report(path, days=7, *, activated=None, now=None):
         "as_of_utc": _utc(now),
         "measured": {
             "ticks": len(rows),
+            "classified_ticks": measured_ticks,
+            "api_attempts_by_purpose": dict(costs),
+            "unclassified_attempts": sum(r["attempts"] for r in rows)
+            - sum(costs.values()),
+            "pagination_shadow": pages,
             "statuses": dict(statuses),
             "api_attempts": sum(r["attempts"] for r in rows),
             "quiet_skip_attempts": sum(

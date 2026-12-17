@@ -126,7 +126,7 @@ def load_onedrive_session(account: dict) -> dict:
         return session
     raise CliError({
         "error": "onedrive_auth",
-        "message": "No active OneDrive session (SPOIDCRL) for this account. Run 'mo365-teams refresh --method browser' or open Teams Shared tab once and retry.",
+        "message": "No active OneDrive session (SPOIDCRL) for this account. Run 'ms-teams refresh --method browser' or open Teams Shared tab once and retry.",
     })
 
 
@@ -362,7 +362,7 @@ def download_sharepoint_file(jars: dict[str, str], item: dict) -> bytes:
         raise CliError({
             "error": "onedrive_auth",
             "host": host,
-            "message": f"No active SharePoint session (SPOIDCRL) for {host or 'this file host'}. Run 'mo365-teams refresh --method browser' and retry.",
+            "message": f"No active SharePoint session (SPOIDCRL) for {host or 'this file host'}. Run 'ms-teams refresh --method browser' and retry.",
         })
     headers = {"Cookie": cookie_hdr, "Accept": "*/*", "User-Agent": BROWSER_USER_AGENT}
     if share_url:
@@ -408,7 +408,7 @@ def download_ams_image(token: str, item: dict) -> bytes:
     if last_status == 401:
         raise CliError({
             "error": "expired",
-            "message": "Teams session was rejected. Run 'mo365-teams refresh' or 'mo365-teams login' and retry.",
+            "message": "Teams session was rejected. Run 'ms-teams refresh' or 'ms-teams login' and retry.",
         })
     raise CliError({
         "error": "download",

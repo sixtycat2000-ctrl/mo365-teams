@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from mo365_teams.cli import build_parser
+from ms_teams.cli import build_parser
 
 TASKS = """Return only a list of argv lists, one per task, omitting the executable. Never run commands.
 1. Low token digest of 10 recent messages last 24h 160 chars each.

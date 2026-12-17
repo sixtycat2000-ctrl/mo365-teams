@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Unit and optional live read-only smoke tests for the mo365_teams package.
+"""Unit and optional live read-only smoke tests for the ms_teams package.
 
 Run offline unit tests (~0.8s):
-  ~/.local/share/mo365-teams/venv/bin/python -m unittest discover -s tests -v
+  ~/.local/share/ms-teams/venv/bin/python -m unittest discover -s tests -v
 
 Run including live read-only smoke tests:
-  MO365_TEAMS_LIVE_TEST=1 ~/.local/share/mo365-teams/venv/bin/python -m unittest discover -s tests -v
+  MS_TEAMS_LIVE_TEST=1 ~/.local/share/ms-teams/venv/bin/python -m unittest discover -s tests -v
 """
 
 from __future__ import annotations
@@ -35,11 +35,11 @@ SRC_DIR = REPO_DIR / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-import mo365_teams
-from mo365_teams import auth, cli, config, files, http, migrations, session, sink, skill
+import ms_teams
+from ms_teams import auth, cli, config, files, http, migrations, session, sink, skill
 
-INSTALLED_BIN = Path.home() / ".local" / "bin" / "mo365-teams"
-INSTALLED_SKILL = Path.home() / ".agents" / "skills" / "mo365-teams" / "SKILL.md"
+INSTALLED_BIN = Path.home() / ".local" / "bin" / "ms-teams"
+INSTALLED_SKILL = Path.home() / ".agents" / "skills" / "ms-teams" / "SKILL.md"
 
 
 def make_fake_jwt(claims: dict) -> str:
@@ -48,7 +48,7 @@ def make_fake_jwt(claims: dict) -> str:
     return f"{hdr}.{body}.sig_placeholder"
 
 
-class TestMo365TeamsUnit(unittest.TestCase):
+class TestMsTeamsUnit(unittest.TestCase):
     def setUp(self):
         config.STATE.reset_from_env()
         config.STATE.clear_secrets()
@@ -222,21 +222,21 @@ class TestMo365TeamsUnit(unittest.TestCase):
         self.assertFalse((REPO_DIR / "scripts").exists(), "Old monolith scripts/ should be removed")
 
         ver_proc = subprocess.run([str(INSTALLED_BIN), "--version"], capture_output=True, text=True, check=True)
-        self.assertEqual(ver_proc.stdout.strip(), f"mo365-teams {mo365_teams.__version__}")
+        self.assertEqual(ver_proc.stdout.strip(), f"ms-teams {ms_teams.__version__}")
 
         stub_proc = subprocess.run([str(INSTALLED_BIN), "skill", "--stub"], capture_output=True, text=True, check=True)
         self.assertEqual(INSTALLED_SKILL.read_text(encoding="utf-8"), stub_proc.stdout)
-        self.assertTrue((Path.home() / ".claude" / "skills" / "mo365-teams").is_symlink())
-        self.assertTrue((Path.home() / ".codex" / "skills" / "mo365-teams").is_symlink())
-        self.assertFalse((Path.home() / ".zcode" / "skills" / "mo365-teams").exists())
+        self.assertTrue((Path.home() / ".claude" / "skills" / "ms-teams").is_symlink())
+        self.assertTrue((Path.home() / ".codex" / "skills" / "ms-teams").is_symlink())
+        self.assertFalse((Path.home() / ".zcode" / "skills" / "ms-teams").exists())
 
         bare = subprocess.run([str(INSTALLED_BIN)], capture_output=True, text=True, check=True)
         self.assertIn("To AI Agent Read", bare.stdout)
-        self.assertIn("mo365-teams skill", bare.stdout)
+        self.assertIn("ms-teams skill", bare.stdout)
 
         guide = subprocess.run([str(INSTALLED_BIN), "skill"], capture_output=True, text=True, check=True)
-        self.assertIn(f"v{mo365_teams.__version__}", guide.stdout)
-        self.assertTrue(guide.stdout.rstrip().endswith("[mo365-teams:skill] end of guide"))
+        self.assertIn(f"v{ms_teams.__version__}", guide.stdout)
+        self.assertTrue(guide.stdout.rstrip().endswith("[ms-teams:skill] end of guide"))
 
     def test_12_sink_fts5_cjk_duckdb_views_sandbox_and_parquet_export(self):
         with tempfile.TemporaryDirectory() as td:
@@ -412,12 +412,12 @@ class TestMo365TeamsUnit(unittest.TestCase):
 
             # 2. Run REAL v1 -> v2 migration (adds folder_id, folder_name, folder_type, is_favorite + v_folder_stats)
             res = migrations.ensure_schema(con, dbp, backups_dir=bdir)
-            self.assertEqual((res["from_version"], res["to_version"], res["applied"]), (1, 2, [2]))
+            self.assertEqual((res["from_version"], res["to_version"], res["applied"]), (1, 3, [2, 3]))
             self.assertTrue(res["backup_path"] and os.path.isfile(res["backup_path"]))
             self.assertEqual(stat.S_IMODE(os.stat(res["backup_path"]).st_mode), 0o600)
             cols = migrations.table_columns(con, "chats")
             self.assertTrue({"folder_id", "folder_name", "folder_type", "is_favorite"}.issubset(cols))
-            self.assertEqual(migrations.read_schema_version(con), 2)
+            self.assertEqual(migrations.read_schema_version(con), 3)
 
             # Backup itself is a valid SQLite DB containing v1 data
             bcon = sqlite3.connect(res["backup_path"])
@@ -444,8 +444,8 @@ class TestMo365TeamsUnit(unittest.TestCase):
             self.assertEqual(len(doc["backups"]), 1)
 
 
-@unittest.skipUnless(os.environ.get("MO365_TEAMS_LIVE_TEST") == "1", "Set MO365_TEAMS_LIVE_TEST=1 for live read-only smoke tests")
-class TestMo365TeamsLiveSmoke(unittest.TestCase):
+@unittest.skipUnless(os.environ.get("MS_TEAMS_LIVE_TEST") == "1", "Set MS_TEAMS_LIVE_TEST=1 for live read-only smoke tests")
+class TestMsTeamsLiveSmoke(unittest.TestCase):
     def _run(self, *args):
         proc = subprocess.run([str(INSTALLED_BIN), *args], capture_output=True, text=True, timeout=35)
         self.assertEqual(proc.returncode, 0, msg=f"cmd={args} rc={proc.returncode} stdout={proc.stdout} stderr={proc.stderr}")

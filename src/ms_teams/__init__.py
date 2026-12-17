@@ -1,4 +1,4 @@
-"""mo365-teams: Microsoft 365 Teams CLI for macOS.
+"""ms-teams: Microsoft 365 Teams CLI for macOS.
 
 Clean modular package structure:
   config      - Paths, constants, runtime flags, errors, URL routes, time helpers
@@ -14,4 +14,4 @@ Clean modular package structure:
   cli         - Self-explanatory argparse wiring & entry point
 """
 
-__version__ = "1.7.1"
+__version__ = "1.9.0"

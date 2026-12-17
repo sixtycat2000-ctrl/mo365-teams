@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(SRC))
-from mo365_teams import batch, config, sink
+from ms_teams import batch, config, sink
 
 
 class RepeatReads(unittest.TestCase):
@@ -94,9 +94,9 @@ class RepeatReads(unittest.TestCase):
 
     def test_cli_stdin_and_conditional(self):
         def invoke(*args, raw=b"", code=0):
-            proc = subprocess.run([sys.executable, "-m", "mo365_teams", "sink", *args],
+            proc = subprocess.run([sys.executable, "-m", "ms_teams", "sink", *args],
                                   input=raw, capture_output=True, timeout=10,
-                                  env=dict(os.environ, PYTHONPATH=str(SRC), MO365_TEAMS_SINK_DB=self.path))
+                                  env=dict(os.environ, PYTHONPATH=str(SRC), MS_TEAMS_SINK_DB=self.path))
             self.assertEqual(proc.returncode, code, proc.stderr)
             return json.loads(proc.stdout)
         tag = invoke("recent", "--compact", "--etag")["etag"]

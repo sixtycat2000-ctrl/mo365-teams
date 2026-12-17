@@ -47,7 +47,7 @@ def fixture():
 
 
 def seed(path):
-    from mo365_teams import sink
+    from ms_teams import sink
 
     con = sink.open_sink_db(str(path))
     for i, title in enumerate(CHATS):

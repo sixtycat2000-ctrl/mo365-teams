@@ -1,4 +1,4 @@
-"""Self-explanatory CLI parser and `mo365-teams` entry point."""
+"""Self-explanatory CLI parser and `ms-teams` entry point."""
 
 from __future__ import annotations
 
@@ -7,9 +7,10 @@ import re
 import sys
 from datetime import datetime
 
-from . import commands
+from . import commands, personal
 from .config import CLI_VERSION, FEEDS, STATE, TEAMS_WEB_URL, CliError
 from .formatting import emit
+from .routes import TeamsParser
 from .skill import AGENT_HELP_EPILOG, cmd_skill
 
 
@@ -93,6 +94,9 @@ def _register_sink_commands(sub, common) -> None:
     s_back.add_argument("--dry-run", action="store_true", help="Preview backfill plan without network or DB writes")
     s_back.set_defaults(func=_dispatch_sink)
 
+    policy = sink_sub.add_parser("policy", parents=[common], help="Show schedule and current local polling decision")
+    policy.set_defaults(func=_dispatch_sink)
+
     s_status = sink_sub.add_parser("status", parents=[common], help="Show local sink DB size, row counts, blob cache, DuckDB & last sync run")
     s_status.set_defaults(func=_dispatch_sink)
 
@@ -148,7 +152,7 @@ def _register_sink_commands(sub, common) -> None:
     s_fetch.add_argument("--attachment", default="", help="Attachment ID from sink attachments table")
     s_fetch.add_argument("--chat", default="", help="Optional conversation ID")
     s_fetch.add_argument("--message", default="", help="Message ID to fetch all attachments for")
-    s_fetch.add_argument("--out", default="", help="Override blob output directory (default: ~/.local/state/mo365-teams/blobs)")
+    s_fetch.add_argument("--out", default="", help="Override blob output directory (default: ~/.local/state/ms-teams/blobs)")
     s_fetch.add_argument("--account", default="", help="Signed-in account name or email")
     s_fetch.add_argument("--dry-run", action="store_true", help="List matching attachments without downloading")
     s_fetch.set_defaults(func=_dispatch_sink)
@@ -192,11 +196,11 @@ def _register_teams_commands(sub, common) -> None:
     history.add_argument("--cursor", default="", help="next_cursor from the previous page")
     history.set_defaults(func=commands.cmd_history)
 
-    search = sub.add_parser("search", parents=[common], help="Search a page of messages within one conversation or recent chats")
+    search = sub.add_parser("live-search", parents=[common], help="Search a page of messages within one conversation or recent chats")
     search.add_argument("--query", required=True, help="Text to find")
     search.add_argument("--limit", type=page_limit, default=50, help="Number of recent messages to search")
     search.add_argument("--cursor", default="", help="next_cursor from the previous page")
-    search.set_defaults(func=commands.cmd_search)
+    search.set_defaults(func=commands.cmd_search, cmd="search")
 
     shared = sub.add_parser("shared-links", parents=[common], help="Extract links present in a page of conversation history")
     shared.add_argument("--limit", type=page_limit, default=50)
@@ -254,7 +258,7 @@ def _register_teams_commands(sub, common) -> None:
 
     channels = sub.add_parser("channels", parents=[common], help="List visible channels for a known team ID")
     channels.add_argument("--account", default="", help="Signed-in account name or email")
-    channels.add_argument("--team", required=True, help="Team group ID from mo365-teams recent-teams")
+    channels.add_argument("--team", required=True, help="Team group ID from ms-teams recent-teams")
     channels.set_defaults(func=commands.cmd_channels)
 
     calendar = sub.add_parser("calendar", parents=[common], help="List upcoming Teams calendar events")
@@ -283,7 +287,7 @@ def _register_teams_commands(sub, common) -> None:
 
     tabs = sub.add_parser("meeting-tabs", parents=[common], help="List tabs in a Teams meeting")
     tabs.add_argument("--account", default="", help="Signed-in account name or email")
-    tabs.add_argument("--chat", required=True, help="Meeting chat ID from mo365-teams calendar")
+    tabs.add_argument("--chat", required=True, help="Meeting chat ID from ms-teams calendar")
     tabs.set_defaults(func=commands.cmd_meeting_tabs)
 
     group = sub.add_parser("group-create", parents=[common], help="Create a group chat from exact directory contacts")
@@ -310,6 +314,7 @@ def _register_teams_commands(sub, common) -> None:
             command.add_argument("--text", required=True, help="Text to send, or - to read stdin")
             command.add_argument("--format", choices=("markdown", "html", "text"), default="markdown")
         if name == "reply":
+            personal.attribution(command)
             command.add_argument("--mention", action="append", default=[], help="Person to @mention (repeat for multiple)")
         if name in {"react", "bookmark"}:
             command.add_argument("--remove", action="store_true", help="Remove instead of adding")
@@ -327,13 +332,14 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--auto-refresh", dest="auto_refresh", action="store_true", default=argparse.SUPPRESS, help="Enable automatic headless refresh on expired tokens (default: enabled)")
     common.add_argument("--no-auto-refresh", dest="auto_refresh", action="store_false", default=argparse.SUPPRESS, help="Disable automatic silent refresh")
 
-    parser = argparse.ArgumentParser(
-        prog="mo365-teams",
+    parser = TeamsParser(
+        prog="ms-teams",
         parents=[common],
         description="Microsoft 365 Teams chat, calendar, file, and local analytics CLI",
         epilog=AGENT_HELP_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    parser.root_help = True
     parser.add_argument("--version", "-v", action="version", version=f"%(prog)s {CLI_VERSION}")
     sub = parser.add_subparsers(dest="cmd", required=False)
 
@@ -366,6 +372,7 @@ def build_parser() -> argparse.ArgumentParser:
     chats.add_argument("--query", default="", help="Filter by person, email, or topic")
     chats.add_argument("--unread", action="store_true", help="Show only unread conversations")
     chats.add_argument("--limit", type=page_limit, default=20)
+    chats.add_argument("--groups-only", action="store_true", help="Only group chats")
     chats.set_defaults(func=commands.cmd_chats)
 
     folders = sub.add_parser("folders", parents=[common], help="List your Teams Favorites and custom sidebar folders")
@@ -378,6 +385,9 @@ def build_parser() -> argparse.ArgumentParser:
     people.set_defaults(func=commands.cmd_people)
 
     send = sub.add_parser("send", parents=[common], help="Send a Teams message with optional images, files, @mentions, or quoted reply")
+    send.add_argument("recipient", nargs="?", help="Name or me for personal notes")
+    send.add_argument("body", nargs="?", help="Message text")
+    personal.attribution(send)
     send.add_argument("--account", default="", help="Signed-in account upn, name, or unique substring")
     send.add_argument("--to", default="", help="Person, email, or topic")
     send.add_argument("--person", default="", help="Exact directory name, alias, or email for a 1:1")
@@ -392,6 +402,9 @@ def build_parser() -> argparse.ArgumentParser:
     send.add_argument("--dry-run", action="store_true", help="Resolve the chat and do not send")
     send.set_defaults(func=commands.cmd_send)
 
+    from . import brief
+    brief.register(sub, common, _dispatch_sink, positive_int, nonnegative, page_limit, public=True)
+    personal.register(sub, common, positive_int, nonnegative, page_limit)
     _register_sink_commands(sub, common)
     _register_teams_commands(sub, common)
     return parser

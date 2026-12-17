@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections import Counter
+import urllib.parse
 import http.client
 import json
 import ssl
@@ -14,6 +16,26 @@ from .config import AMS_CLIENT_VERSION, CliError, redact
 
 _attempt_lock = threading.Lock()
 _api_attempts = 0
+_purposes = Counter()
+
+
+def api_breakdown():
+    with _attempt_lock:
+        return _purposes.copy()
+
+
+def purpose(url):
+    path = urllib.parse.urlsplit(url).path.lower()
+    if "conversationfolders" in path:
+        return "folders"
+    if "/messages" in path:
+        return "messages"
+    if "/conversations" in path:
+        return "chat_list" if path.rstrip("/").endswith("/conversations") else "chat_detail"
+    if "/mt/" in path or "/users/" in path:
+        return "profiles"
+    return "other"
+
 
 
 def api_attempts():
@@ -42,10 +64,12 @@ def urlopen_with_retry(
     last_exc: Exception | None = None
 
     global _api_attempts
+    category = purpose(req.full_url) if count_api else None
     for attempt in range(max_attempts):
         if count_api:
             with _attempt_lock:
                 _api_attempts += 1
+                _purposes[category] += 1
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return resp.status, resp.read()
@@ -107,7 +131,7 @@ def parse_json(status: int, raw: bytes, what: str):
     if status == 401:
         raise CliError({
             "error": "expired",
-            "message": "Teams session was rejected. Run 'mo365-teams refresh' or 'mo365-teams login' and retry.",
+            "message": "Teams session was rejected. Run 'ms-teams refresh' or 'ms-teams login' and retry.",
         })
     try:
         body = json.loads(raw.decode("utf-8"))
@@ -182,7 +206,7 @@ def spo_json(
             "error": "onedrive_auth",
             "what": what,
             "status": status,
-            "message": "OneDrive session was rejected. Run 'mo365-teams refresh --method browser' or open Teams Shared tab once and retry.",
+            "message": "OneDrive session was rejected. Run 'ms-teams refresh --method browser' or open Teams Shared tab once and retry.",
         })
     if status < 200 or status >= 300:
         snippet = redact(raw[:180].decode("utf-8", "replace"))

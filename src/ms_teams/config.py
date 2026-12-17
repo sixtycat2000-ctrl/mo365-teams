@@ -15,7 +15,7 @@ from . import __version__
 CLI_VERSION = __version__
 TEAMS_WEB_CLIENT_ID = "5e3ce6c0-2b1f-4285-8d4b-75ee78787346"
 TOKEN_CACHE_PATH = os.path.expanduser(
-    os.environ.get("MO365_TEAMS_CACHE", "~/.local/state/mo365-teams/token-cache.enc")
+    os.environ.get("MS_TEAMS_CACHE", "~/.local/state/ms-teams/token-cache.enc")
 )
 PREFERRED_UPN = os.environ.get("TEAMS_DEFAULT_ACCOUNT", "").strip()
 EXPLICIT_CHAT_REGION = os.environ.get("TEAMS_CHAT_REGION", "").strip()

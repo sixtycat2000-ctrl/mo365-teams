@@ -30,7 +30,7 @@ def run_sink(
     env: dict[str, str],
     stdin_text: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    cmd = [sys.executable, "-m", "mo365_teams", "sink", *args]
+    cmd = [sys.executable, "-m", "ms_teams", "sink", *args]
     try:
         proc = subprocess.run(
             cmd,

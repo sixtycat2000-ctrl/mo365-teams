@@ -44,7 +44,7 @@ def decode_compact(data: dict) -> list[dict]:
 def run_once(root: Path, env: dict[str, str], args: list[str]) -> tuple[dict, bytes, float]:
     t0 = time.perf_counter()
     proc = subprocess.run(
-        [sys.executable, "-m", "mo365_teams", *args],
+        [sys.executable, "-m", "ms_teams", *args],
         cwd=root,
         env=env,
         capture_output=True,

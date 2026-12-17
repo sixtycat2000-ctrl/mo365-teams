@@ -1,4 +1,4 @@
-"""Local SQLite (WAL + FTS5 trigram) + DuckDB analytics sink for mo365-teams.
+"""Local SQLite (WAL + FTS5 trigram) + DuckDB analytics sink for ms-teams.
 
 Stores full readable text and structured meta-metrics locally while keeping
 files/media metadata-only (downloaded on demand into SHA-256 deduplicated blobs).
@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from html import unescape
 
-from . import usage, agent_read, auth, batch, config, files, formatting, migrations, session as sess_mod, sync_budget
+from . import http, recovery, usage, agent_read, auth, batch, config, files, formatting, migrations, session as sess_mod, sync_budget
 
 
 def _duckdb():
@@ -34,18 +34,18 @@ def _duckdb():
 
 
 SINK_DIR = os.path.expanduser(
-    os.environ.get("MO365_TEAMS_SINK_DIR", "~/.local/state/mo365-teams")
+    os.environ.get("MS_TEAMS_SINK_DIR", "~/.local/state/ms-teams")
 )
 SINK_DB_PATH = os.path.expanduser(
-    os.environ.get("MO365_TEAMS_SINK_DB", os.path.join(SINK_DIR, "sink.db"))
+    os.environ.get("MS_TEAMS_SINK_DB", os.path.join(SINK_DIR, "sink.db"))
 )
 SINK_BLOBS_DIR = os.path.expanduser(
-    os.environ.get("MO365_TEAMS_BLOBS_DIR", os.path.join(SINK_DIR, "blobs"))
+    os.environ.get("MS_TEAMS_BLOBS_DIR", os.path.join(SINK_DIR, "blobs"))
 )
 SINK_LOCK_PATH = os.path.join(SINK_DIR, "sync.lock")
-LAUNCHD_LABEL = os.environ.get("MO365_TEAMS_LAUNCHD_LABEL", "com.mo365-teams.sync").strip() or "com.mo365-teams.sync"
+LAUNCHD_LABEL = os.environ.get("MS_TEAMS_LAUNCHD_LABEL", "com.ms-teams.sync").strip() or "com.ms-teams.sync"
 LAUNCHD_PLIST = os.path.expanduser(f"~/Library/LaunchAgents/{LAUNCHD_LABEL}.plist")
-LAUNCHD_LOG = os.path.expanduser("~/Library/Logs/mo365-teams-sync.log")
+LAUNCHD_LOG = os.path.expanduser("~/Library/Logs/ms-teams-sync.log")
 
 SCHEMA_VERSION = migrations.SCHEMA_VERSION
 PEOPLE_TTL_SEC = 7 * 86400
@@ -609,6 +609,7 @@ def run_sink_sync(
         "max_chats": max_chats, "max_chat_pages": max_chat_pages,
         "force": bool(force), "reconcile_hours": reconcile_hours,
     }
+    attempts_before = http.api_breakdown()
     learn = scheduled and adaptive and not (force or reconcile_hours or account_query)
     if dry_run:
         if learn and os.path.isfile(db_path or SINK_DB_PATH):
@@ -621,11 +622,11 @@ def run_sink_sync(
 
     with _SyncLock() as acquired:
         if not acquired:
-            return {**plan, "status": "skipped_locked", "message": "Another mo365-teams sink sync is already running."}
+            return {**plan, "status": "skipped_locked", "message": "Another ms-teams sink sync is already running."}
         con = open_sink_db(db_path)
         try:
             if scheduled and _should_pause_for_2fa(con):
-                return {**plan, "status": "paused_2fa", "message": "Paused after interactive_login_required; run 'mo365-teams login' to resume."}
+                return {**plan, "status": "paused_2fa", "message": "Paused after interactive_login_required; run 'ms-teams login' to resume."}
 
             if learn:
                 plan["cadence"] = _poll_plan(con, time.time())
@@ -645,11 +646,23 @@ def run_sink_sync(
 
                 existing_chats = {
                     r["chat_id"]: dict(r)
-                    for r in con.execute("SELECT chat_id, sync_high_watermark_id, horizon_read_id, last_message_id, last_message_at, title FROM chats").fetchall()
+                    for r in con.execute("SELECT chat_id, sync_high_watermark_id, horizon_read_id, last_message_id, last_message_at, title,topic FROM chats WHERE account_upn=?", (account_upn,)).fetchall()
                 }
 
+                gaps = {r["chat_id"]:dict(r) for r in con.execute(
+                    "SELECT * FROM catchup WHERE account_upn=?", (account_upn,))}
+                recovering = recovery.interrupted(con,account_upn,run_id) or bool(gaps)
+                if learn and recovering and max_chats==60 and max_chat_pages==2:
+                    # On resume inspect the whole second page already being fetched.
+                    max_chats = 100
+                    plan["max_chats"] = max_chats
                 raw_convs = []
+                first_ids = set()
+                pages = 0
                 for page in session.iter_pages(page_size=50, max_pages=max_chat_pages):
+                    pages += 1
+                    if pages == 1:
+                        first_ids = {c.get("id") for c in page}
                     api_calls += 1
                     raw_convs.extend(page)
                     if len(raw_convs) >= max_chats:
@@ -782,6 +795,11 @@ def run_sink_sync(
                     if needs_pull:
                         changed.append((cid, prev_hw, reconcile_cutoff is not None))
 
+                first_changes, later_changes, later_pulls = recovery.observe(summaries,existing_chats,first_ids,changed)
+                queued = {cid for cid,_,_ in changed}
+                for cid in gaps:
+                    if cid not in queued and cid in existing_chats:
+                        changed.append((cid,existing_chats[cid]["sync_high_watermark_id"],False))
                 # Also tag & include any Favorites/UserCreated folder chats outside top-N recent conversations
                 if folders_synced:
                     for cid, finfo in folder_map.items():
@@ -843,20 +861,26 @@ def run_sink_sync(
 
                 def pull_chat(item):
                     cid, prev_hw, is_reconcile = item
-                    prev_hw_int = int(prev_hw) if (prev_hw.isdigit() and not force and not is_reconcile) else 0
-                    cursor, local_api, raw_rows, oldest_cursor, hit_watermark = "", 0, [], "", False
+                    prev_hw_int = int(prev_hw) if (prev_hw.isdigit()) else 0
+                    cursor = gaps[cid]["cursor"] if cid in gaps else ""
+                    local_api, raw_rows, oldest_cursor, hit_watermark = 0, [], "", False
+                    visited=set()
                     try:
                         for _ in range(max_msg_pages_per_chat):
+                            visited.add(cursor)
                             page_rows, next_cursor = _fetch_raw_message_page(session, cid, limit=50, cursor=cursor)
+                            if next_cursor and next_cursor in visited:
+                                raise config.CliError({"error":"cursor_cycle"})
                             local_api += 1
                             for r in page_rows:
                                 rid = str(r.get("id") or "")
                                 if prev_hw_int and rid.isdigit() and int(rid) <= prev_hw_int:
                                     hit_watermark = True
-                                    continue
+                                    if not (is_reconcile or force):
+                                        continue
                                 raw_rows.append(r)
                             oldest_cursor = next_cursor or ""
-                            if hit_watermark or not next_cursor or not page_rows:
+                            if (hit_watermark and not (is_reconcile or force)) or not next_cursor:
                                 break
                             cursor = next_cursor
                     except config.CliError as exc:
@@ -869,14 +893,26 @@ def run_sink_sync(
                     pulled = list(pool.map(pull_chat, changed))
 
                 chat_errors = []
+                listed_heads = {s["id"]:str(s.get("last_message_id") or "") for s in summaries}
+                empty_pages = 0
                 for cid, raw_rows, oldest_cursor, local_api, hit_watermark, err in pulled:
                     api_calls += local_api
                     if err:
+                        if cid in gaps and (err.get("status") in (400,404,410) or err.get("error")=="cursor_cycle"):
+                            con.execute("DELETE FROM catchup WHERE account_upn=? AND chat_id=?",(account_upn,cid))
                         chat_errors.append(err)
                         continue
-                    if not raw_rows:
+                    if not raw_rows and cid not in gaps and not oldest_cursor:
+                        if not hit_watermark:
+                            # A new chat may expose a summary but have no retrievable messages.
+                            # Retry without establishing a false watermark or forcing every tick.
+                            empty_pages += 1
+                            prior = str(existing_chats.get(cid,{}).get("sync_high_watermark_id") or "")
+                            head = listed_heads.get(cid,"")
+                            if prior.isdigit() and head.isdigit() and int(head)>int(prior):
+                                chat_errors.append({"chat_id":cid,"error":"empty_changed_page"})
                         continue
-                    chats_updated += 1
+                    chats_updated += int(bool(raw_rows))
                     records, attachments, max_id_int = [], [], 0
                     for r in raw_rows:
                         rid = str(r.get("id") or "")
@@ -894,9 +930,16 @@ def run_sink_sync(
 
                     cur_row = con.execute("SELECT sync_high_watermark_id, sync_low_watermark_cursor FROM chats WHERE chat_id = ?", (cid,)).fetchone()
                     cur_hw = str(cur_row["sync_high_watermark_id"] or "") if cur_row else ""
-                    new_hw = str(max(max_id_int, int(cur_hw) if cur_hw.isdigit() else 0)) if max_id_int else cur_hw
+                    new_hw,pending = recovery.save_progress(con,account_upn,cid,cur_hw,max_id_int,
+                        oldest_cursor,hit_watermark,gaps.get(cid))
+                    if pending:
+                        chat_errors.append({"chat_id":cid,"error":"catchup_pending"})
+                    elif cid in gaps:
+                        last_seen=listed_heads.get(cid,existing_chats[cid]["last_message_id"] or "")
+                        if last_seen.isdigit() and int(last_seen)>int(new_hw or 0):
+                            chat_errors.append({"chat_id":cid,"error":"catchup_head_pending"})
                     cur_low = str(cur_row["sync_low_watermark_cursor"] or "") if cur_row else ""
-                    new_low = cur_low or oldest_cursor
+                    new_low = cur_low or (oldest_cursor if not cur_hw else "")
                     backfill_done = 1 if (not cur_low and not oldest_cursor and not hit_watermark) else 0
                     con.execute(
                         """
@@ -909,6 +952,11 @@ def run_sink_sync(
                     )
                 con.commit()
 
+                unfinished=con.execute("SELECT count(*) FROM catchup WHERE account_upn=?",(account_upn,)).fetchone()[0]
+                observation=dict(pages=pages,first_changed=first_changes,later_changed=later_changes,
+                                 later_pulls=later_pulls,recovery=bool(recovering),gaps=unfinished)
+                con.execute("INSERT INTO page_observations VALUES(?,?,?,?,?,?,?)",
+                            (run_id,pages,first_changes,later_changes,later_pulls,int(recovering),unfinished))
                 duration_ms = int((time.monotonic() - t0) * 1000)
                 con.execute(
                     """
@@ -925,7 +973,8 @@ def run_sink_sync(
                     **plan, "run_id": run_id, "status": "partial" if chat_errors else "ok", "account": account_upn,
                     "chats_scanned": chats_scanned, "chats_changed": len(changed), "chats_updated": chats_updated,
                     "messages_upserted": msgs_upserted, "attachments_indexed": atts_indexed,
-                    "folders_synced": folders_synced,
+                    "folders_synced": folders_synced, "pagination_shadow":observation, "empty_message_pages":empty_pages,
+                    "attempts_by_purpose":dict(http.api_breakdown()-attempts_before),
                     "folder_cache_hit": not refresh_folders, "profile_lookups_skipped": len(skipped_profiles),
                     "api_calls": api_calls, "duration_ms": duration_ms, "chat_errors": chat_errors,
                 }
@@ -973,7 +1022,7 @@ def run_sink_backfill(
     started_at, t0 = _now_iso(), time.monotonic()
     with _SyncLock() as acquired:
         if not acquired:
-            return {**plan, "status": "skipped_locked", "message": "Another mo365-teams sink sync is already running."}
+            return {**plan, "status": "skipped_locked", "message": "Another ms-teams sink sync is already running."}
         con = open_sink_db(db_path)
         try:
             session = sess_mod.current_session(auth.load_accounts(), account_query)
@@ -1089,7 +1138,7 @@ def sink_status(db_path: str | None = None) -> dict:
             "exists": False, "db_path": path, "blobs_dir": SINK_BLOBS_DIR,
             "duckdb_version": getattr(_duckdb(), "__version__", None),
             "launchd_installed": os.path.isfile(LAUNCHD_PLIST),
-            "message": "Sink DB not created yet. Run 'mo365-teams sink sync' to initialize.",
+            "message": "Sink DB not created yet. Run 'ms-teams sink sync' to initialize.",
         }
     con = open_sink_db(path, read_only=True)
     try:
@@ -1136,7 +1185,7 @@ def sink_search(
         raise config.CliError({"error": "query", "message": "Pass a non-empty search query."})
     path = db_path or SINK_DB_PATH
     if not os.path.isfile(path):
-        raise config.CliError({"error": "no_sink", "message": "Sink DB does not exist yet. Run 'mo365-teams sink sync' first."})
+        raise config.CliError({"error": "no_sink", "message": "Sink DB does not exist yet. Run 'ms-teams sink sync' first."})
     con = open_sink_db(path, read_only=True)
     try:
         where, params = ["m.deleted = 0"], []
@@ -1211,6 +1260,14 @@ def _open_duckdb_attached(db_path: str, lock_external: bool = False):
     con.execute(f"ATTACH '{escaped}' AS sink (TYPE SQLITE, READ_ONLY);")
     for tbl in ("chats", "people", "messages", "attachments", "sync_runs"):
         con.execute(f"CREATE TEMP VIEW {tbl} AS SELECT * FROM sink.{tbl};")
+    local = open_sink_db(db_path, read_only=True)
+    try:
+        tables = {r[0] for r in local.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    finally:
+        local.close()
+    for name in ("outbound", "message_events", "page_observations", "scheduled_ticks", "tick_costs"):
+        if name in tables:
+            con.execute(f"CREATE TEMP VIEW {name} AS SELECT * FROM sink.{name}")
     con.execute("""
         CREATE TEMP VIEW v_daily_activity AS
         SELECT substr(sent_at, 1, 10) AS day_utc, COUNT(*) AS total_messages,
@@ -1304,7 +1361,7 @@ def _validate_readonly_sql(sql: str) -> str:
 def sink_query(sql: str, engine: str = "duckdb", limit: int = 200, db_path: str | None = None) -> dict:
     path = db_path or SINK_DB_PATH
     if not os.path.isfile(path):
-        raise config.CliError({"error": "no_sink", "message": "Sink DB does not exist yet. Run 'mo365-teams sink sync' first."})
+        raise config.CliError({"error": "no_sink", "message": "Sink DB does not exist yet. Run 'ms-teams sink sync' first."})
     try:
         cleaned = _validate_readonly_sql(sql)
     except ValueError as exc:
@@ -1341,7 +1398,7 @@ def sink_query(sql: str, engine: str = "duckdb", limit: int = 200, db_path: str 
 def sink_stats(days: int = 30, by: str = "overview", limit: int = 15, engine: str = "duckdb", db_path: str | None = None) -> dict:
     path = db_path or SINK_DB_PATH
     if not os.path.isfile(path):
-        raise config.CliError({"error": "no_sink", "message": "Sink DB does not exist yet. Run 'mo365-teams sink sync' first."})
+        raise config.CliError({"error": "no_sink", "message": "Sink DB does not exist yet. Run 'ms-teams sink sync' first."})
     cutoff_ms = int((datetime.now(timezone.utc) - timedelta(days=max(days, 1))).timestamp() * 1000)
     eng = "duckdb" if (engine == "duckdb" and _duckdb() is not None) else "sqlite"
 
@@ -1463,7 +1520,7 @@ def sink_fetch_attachment(
 ) -> dict:
     path = db_path or SINK_DB_PATH
     if not os.path.isfile(path):
-        raise config.CliError({"error": "no_sink", "message": "Sink DB does not exist yet. Run 'mo365-teams sink sync' first."})
+        raise config.CliError({"error": "no_sink", "message": "Sink DB does not exist yet. Run 'ms-teams sink sync' first."})
     con = open_sink_db(path)
     try:
         if attachment_id:
@@ -1546,7 +1603,7 @@ def sink_export(
         raise config.CliError({"error": "table", "message": f"Choose table from: {', '.join(sorted(allowed_tables))}"})
     path = db_path or SINK_DB_PATH
     if not os.path.isfile(path):
-        raise config.CliError({"error": "no_sink", "message": "Sink DB does not exist yet. Run 'mo365-teams sink sync' first."})
+        raise config.CliError({"error": "no_sink", "message": "Sink DB does not exist yet. Run 'ms-teams sink sync' first."})
     dest = os.path.abspath(os.path.expanduser(out_path))
     plan = {"ok": True, "dry_run": bool(dry_run), "format": fmt, "table": table, "out": dest}
     if dry_run:
@@ -1583,7 +1640,7 @@ def sink_export(
 
 
 def sink_schedule(action: str = "status", interval_sec: int = 900, dry_run: bool = False, adaptive: bool = False) -> dict:
-    bin_path = os.path.expanduser("~/.local/bin/mo365-teams")
+    bin_path = os.path.expanduser("~/.local/bin/ms-teams")
     if action == "status":
         loaded = False
         if os.path.isfile(LAUNCHD_PLIST):
@@ -1738,6 +1795,13 @@ def cmd_sink(args) -> None:
     if action in ("brief", "attention", "pending"):
         from . import brief
         formatting.emit(brief.read(args))
+    if action == "policy":
+        data = sink_schedule()
+        data["policy"] = "adaptive" if data["adaptive"] else "fixed" if data["installed"] else "disabled"
+        if data["adaptive"]:
+            preview = run_sink_sync(scheduled=True, adaptive=True, dry_run=True)
+            data["cadence"] = preview.get("cadence", {"due": True, "reason": "no_archive"})
+        formatting.emit(data)
     if action == "savings":
         activated = None
         if os.path.isfile(LAUNCHD_PLIST):
@@ -1766,7 +1830,7 @@ def cmd_sink(args) -> None:
         formatting.emit(sink_status())
     if action in ("cadence", "recent", "batch"):
         if not os.path.isfile(SINK_DB_PATH):
-            raise config.CliError({"error": "no_sink", "message": "Run 'mo365-teams sink sync' first."})
+            raise config.CliError({"error": "no_sink", "message": "Run 'ms-teams sink sync' first."})
         if action == "cadence":
             formatting.emit(sink_cadence(args.days))
         elif action == "batch":

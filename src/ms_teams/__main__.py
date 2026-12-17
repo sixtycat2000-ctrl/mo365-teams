@@ -1,4 +1,4 @@
-"""Allow `python -m mo365_teams` execution."""
+"""Allow `python -m ms_teams` execution."""
 
 import sys
 

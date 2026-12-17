@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from mo365_teams import config, http, sink, usage
+from ms_teams import config, http, sink, usage
 
 
 class MeterTest(unittest.TestCase):
@@ -92,7 +92,7 @@ class MeterTest(unittest.TestCase):
         )
         con.commit()
         con.close()
-        from mo365_teams import cli
+        from ms_teams import cli
 
         with (
             patch.dict(os.environ, env),

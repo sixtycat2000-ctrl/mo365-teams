@@ -713,11 +713,41 @@ def _format_message_block(msg: dict) -> str:
     return "\n".join(lines)
 
 
+def _format_brief(payload):
+    source = payload.get("source","archive")
+    if source == "live":
+        label = f"Live sample · {payload['chats_scanned']} chats · {payload['pages_scanned']} pages"
+    else:
+        label = f"Archive · {payload['freshness']} · age {payload.get('poll_age_sec')}s"
+    if payload.get("withheld"):
+        return label + " · results withheld"
+    if payload.get("scope"):
+        label += " · " + str(next(iter(payload["scope"].values())))
+    lines = [label]
+    if "count" in payload:
+        lines.append(f"{payload['count']} {payload['unit']}")
+    elif "summary" in payload:
+        lines.append("  ".join(f"{key}={value}" for key,value in payload["summary"].items()))
+    else:
+        for row in payload.get("rows",[]):
+            cells = [f"{key}={value}" for key,value in row.items() if key not in ("text","truncated")]
+            if "text" in row:
+                cells.append(row["text"] + ("…" if row.get("truncated") else ""))
+            lines.append("  ".join(cells))
+        if not payload.get("rows"):
+            lines.append("No matches")
+    if payload.get("has_more"):
+        lines.append("More results available")
+    return "\n".join(lines)
+
+
 def format_text_output(payload) -> str:
     if not isinstance(payload, dict):
         return str(payload)
     if "error" in payload:
         return _format_text_error(payload)
+    if payload.get("engine") == "brief":
+        return _format_brief(payload)
     if (
         payload.get("sink")
         or ("counts" in payload and "db_path" in payload)

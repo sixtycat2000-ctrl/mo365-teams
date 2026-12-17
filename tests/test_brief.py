@@ -8,8 +8,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from mo365_teams import brief, config, sink
-from mo365_teams.cli import build_parser
+from ms_teams import brief, config, sink
+from ms_teams.cli import build_parser
 
 LOCAL_TZ = datetime.now().astimezone().tzinfo
 NOW = datetime(2026, 6, 15, 14, 0, tzinfo=LOCAL_TZ)

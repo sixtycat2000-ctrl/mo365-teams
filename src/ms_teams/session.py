@@ -54,7 +54,7 @@ class Session:
     def get(self, url: str, which: str = "ic3"):
         ticket = self.account[which]
         if ticket is None:
-            raise CliError({"error": "expired", "message": "Profile ticket is missing. Run 'mo365-teams refresh' or 'mo365-teams login' and retry."})
+            raise CliError({"error": "expired", "message": "Profile ticket is missing. Run 'ms-teams refresh' or 'ms-teams login' and retry."})
         status, raw = request_json(url, ticket["token"])
         if status == 401 and try_auto_refresh():
             refreshed = load_accounts_once()
@@ -695,8 +695,8 @@ def post_message(
             body = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
             body = None
-        if isinstance(body, dict) and body.get("OriginalArrivalTime") is not None:
-            message_id = str(body["OriginalArrivalTime"])
+        if isinstance(body, dict):
+            message_id = str(body.get("id") or body.get("OriginalArrivalTime") or "")
     return status, message_id
 
 

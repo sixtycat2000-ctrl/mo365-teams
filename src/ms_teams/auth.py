@@ -248,6 +248,7 @@ def read_cookie_rows(query: str, params=()) -> list[tuple[tuple, str]]:
 
 def _cache_aead_key(service: str) -> bytes:
     secret = keychain_secret(service)
+    # The v1 on-disk salt is immutable across product renames.
     return hashlib.pbkdf2_hmac("sha256", secret, b"mo365-teams-token-cache-v1", 100_000, dklen=32)
 
 
@@ -384,7 +385,7 @@ console.log(JSON.stringify(outcome));
         raise CliError({
             "error": "interactive_login_required",
             "url": outcome.get("url") or "",
-            "message": "Entra ID requires interactive 2FA sign-in. Run 'mo365-teams login' and retry.",
+            "message": "Entra ID requires interactive 2FA sign-in. Run 'ms-teams login' and retry.",
         })
     if status != "refreshed":
         raise CliError({
@@ -453,7 +454,7 @@ def headless_oauth_exchange(
                         "aad_error": err,
                         "message": (
                             "Entra ID requires interactive 2FA sign-in (Sign-In Frequency reached). "
-                            "Run 'mo365-teams login' to complete 2FA once in ego lite, then retry."
+                            "Run 'ms-teams login' to complete 2FA once in ego lite, then retry."
                         ),
                     })
                 last_err = (err, err_desc[:140])
@@ -521,7 +522,7 @@ def headless_oauth_exchange(
     raise CliError({
         "error": "refresh_failed",
         "detail": str(last_err or "no_code"),
-        "message": "Headless silent refresh could not obtain a fresh token. Try 'mo365-teams refresh --method browser' or 'mo365-teams login'.",
+        "message": "Headless silent refresh could not obtain a fresh token. Try 'ms-teams refresh --method browser' or 'ms-teams login'.",
     })
 
 
@@ -547,7 +548,7 @@ def refresh_headless(account_hint: str = "", timeout_sec: int = 20, dry_run: boo
     if "ESTSAUTHPERSISTENT" not in sso_jar and "ESTSAUTH" not in sso_jar:
         raise CliError({
             "error": "interactive_login_required",
-            "message": "No Entra ID SSO cookie (ESTSAUTHPERSISTENT) found. Run 'mo365-teams login' to sign in once.",
+            "message": "No Entra ID SSO cookie (ESTSAUTHPERSISTENT) found. Run 'ms-teams login' to sign in once.",
         })
     sso_cookie_hdr = "; ".join(f"{k}={v}" for k, v in sso_jar.items())
     existing = load_accounts_once(include_cache=False)
@@ -818,7 +819,7 @@ def load_accounts(allow_refresh: bool = True) -> list[dict]:
     if not accounts:
         raise CliError({
             "error": "expired",
-            "message": "Chat ticket (authtoken_asm) is missing. Run 'mo365-teams refresh' or 'mo365-teams login' and retry.",
+            "message": "Chat ticket (authtoken_asm) is missing. Run 'ms-teams refresh' or 'ms-teams login' and retry.",
         })
     return accounts
 
@@ -867,7 +868,7 @@ def live_accounts(accounts: list[dict]) -> list[dict]:
     if not live:
         raise CliError({
             "error": "expired",
-            "message": "Chat ticket has expired. Run 'mo365-teams refresh' or 'mo365-teams login' and retry.",
+            "message": "Chat ticket has expired. Run 'ms-teams refresh' or 'ms-teams login' and retry.",
             "signed_in": [a["upn"] for a in accounts],
         })
     return live

@@ -22,13 +22,13 @@ commands = [
 ]
 report = {}
 for group, invoke in [
-    ("installed_entry_shape", [sys.executable, "-m", "mo365_teams", "sink"]),
+    ("installed_entry_shape", [sys.executable, "-m", "ms_teams", "sink"]),
     ("fixture_wrapper", ["./teams", "sink"]),
 ]:
     env = dict(
         os.environ,
         PYTHONPATH=str(env_root / "src"),
-        MO365_TEAMS_SINK_DB=str(env_root / "fixture.db"),
+        MS_TEAMS_SINK_DB=str(env_root / "fixture.db"),
         TZ="Asia/Shanghai",
     )
     times = []

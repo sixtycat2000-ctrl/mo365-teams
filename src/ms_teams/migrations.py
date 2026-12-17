@@ -20,7 +20,9 @@ from typing import Callable
 
 from .config import CliError
 
-SCHEMA_VERSION = 2
+from . import ledger
+
+SCHEMA_VERSION = 3
 
 TABLES_SQL = """
 PRAGMA journal_mode = WAL;
@@ -284,6 +286,7 @@ def _migrate_v1_to_v2(con: sqlite3.Connection) -> None:
 # Ordered migration registry: target_version -> callable(sqlite3.Connection)
 MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
     2: _migrate_v1_to_v2,
+    3: ledger.install,
 }
 
 
@@ -395,7 +398,7 @@ def ensure_schema(
             "db_path": db_path,
             "message": (
                 f"Sink DB schema v{current} is newer than this CLI (supports up to v{target_version}). "
-                "Upgrade mo365-teams before writing to this database."
+                "Upgrade ms-teams before writing to this database."
             ),
         })
 
@@ -403,6 +406,8 @@ def ensure_schema(
     applied: list[int] = []
     if current == 0:
         con.executescript(TABLES_SQL)
+        if target_version >= 3:
+            ledger.install(con)
         now = _now_iso()
         con.execute("INSERT OR REPLACE INTO schema_meta(key, value) VALUES ('schema_version', ?)", (str(target_version),))
         con.execute("INSERT OR IGNORE INTO schema_meta(key, value) VALUES ('created_at', ?)", (now,))
@@ -464,7 +469,7 @@ def run_sink_doctor(db_path: str, blobs_dir: str, rebuild_fts: bool = False) -> 
             "exists": False,
             "db_path": db_path,
             "expected_schema_version": SCHEMA_VERSION,
-            "message": "Sink DB does not exist yet. Run 'mo365-teams sink sync' to initialize.",
+            "message": "Sink DB does not exist yet. Run 'ms-teams sink sync' to initialize.",
         }
     con = sqlite3.connect(db_path, timeout=15.0)
     con.row_factory = sqlite3.Row

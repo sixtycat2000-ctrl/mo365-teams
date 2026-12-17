@@ -96,6 +96,10 @@ def _register_sink_commands(sub, common) -> None:
     s_status = sink_sub.add_parser("status", parents=[common], help="Show local sink DB size, row counts, blob cache, DuckDB & last sync run")
     s_status.set_defaults(func=_dispatch_sink)
 
+    savings = sink_sub.add_parser("savings", parents=[common], help="Measured adaptive sync API attempts and estimated savings")
+    savings.add_argument("--days", type=positive_int, default=7)
+    savings.set_defaults(func=_dispatch_sink)
+
     report = sink_sub.add_parser("cadence", parents=[common], help="Offline replay of adaptive vs 15-minute polling")
     report.add_argument("--days", type=positive_int, default=14)
     report.set_defaults(func=_dispatch_sink)

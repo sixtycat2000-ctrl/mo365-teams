@@ -168,6 +168,7 @@ mo365-teams --output text sink query "SELECT * FROM v_folder_stats"
 mo365-teams --output pretty sink fetch --message 1797233584242 [--attachment <id>] [--dry-run]
 mo365-teams --output pretty sink export --format parquet --table messages --out ./teams.parquet
 mo365-teams --output pretty sink cadence [--days 14]
+mo365-teams --output pretty sink savings [--days 7]
 mo365-teams --output pretty sink schedule status|install|uninstall [--interval 900] [--adaptive] [--dry-run]
 mo365-teams --output text sink migrate [--dry-run]
 mo365-teams --output text sink doctor [--rebuild-fts]

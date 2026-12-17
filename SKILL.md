@@ -2,7 +2,7 @@
 name: mo365-teams
 description: Read, search and manage Microsoft Teams chats, mentions, attachments and meetings via the local mo365-teams CLI. Use for Teams messages and /mo365-teams.
 metadata:
-  version: "1.7.0"
+  version: "1.7.1"
   bootstrap: "true"
 ---
 

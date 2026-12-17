@@ -149,6 +149,30 @@ days, poll every 15 minutes. Otherwise poll every 30 minutes for occasional
 activity and every 60 minutes for an empty hour. Failed or partial polls retry
 at the next tick subject to auth backoff. Sleep and job delays can extend waits.
 
+### Measuring scheduled traffic
+
+Install or reinstall the adaptive job on 1.7.1 or later with
+`mo365-teams sink schedule install --adaptive`. Run
+`mo365-teams --output pretty sink savings --days 7` for a rolling report
+(1–90 days). This reads SQLite offline. The job adds a row to
+`scheduled_ticks` after each invocation including skips, partial runs and
+errors. Only invocations with the launchd meter environment are counted.
+A launchctl kickstart counts too. Direct shell sync and dry runs do not.
+
+- `measured.api_attempts` counts Teams JSON HTTP attempts, including retries
+  and failed requests across workers. It excludes separate sign-in traffic,
+  internal redirects and other CLI activity. The ledger stores timestamps,
+  outcomes and counters only. A killed process or unavailable database can
+  leave gaps. `daily_local` reports observed ticks by machine-local calendar day.
+- `estimate.saved_calls` compares the original logical call counter against
+  the pre-switch mean for the same local hour and weekday/weekend class.
+  The reference uses successful scheduled runs in the 28 days before the
+  first metered activation. Only matched successful and quiet ticks contribute.
+  Check `matched_ticks` against `eligible_ticks`. Unmatched windows return null.
+  Negative estimates are retained. Do not extrapolate from a single tick.
+  Skipped polls would have incurred unknown traffic. No extra cloud calls
+  are made to simulate the old schedule.
+
 ### Measurement
 
 - `observed` covers successful scheduled runs in the selected window. Check

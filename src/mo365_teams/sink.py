@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from html import unescape
 
-from . import agent_read, auth, batch, config, files, formatting, migrations, session as sess_mod, sync_budget
+from . import usage, agent_read, auth, batch, config, files, formatting, migrations, session as sess_mod, sync_budget
 
 
 def _duckdb():
@@ -1628,6 +1628,8 @@ def sink_schedule(action: str = "status", interval_sec: int = 900, dry_run: bool
         "ProcessType": "Background",
         "LowPriorityIO": True,
     }
+    if adaptive:
+        plist_obj["EnvironmentVariables"][usage.ENV] = str(int(time.time()))
     res = {"ok": True, "dry_run": bool(dry_run), "operation": "schedule-install", "adaptive": adaptive, "label": LAUNCHD_LABEL, "plist": LAUNCHD_PLIST, "log": LAUNCHD_LOG, "interval_sec": interval}
     if dry_run:
         return res
@@ -1736,12 +1738,25 @@ def cmd_sink(args) -> None:
     if action in ("brief", "attention", "pending"):
         from . import brief
         formatting.emit(brief.read(args))
+    if action == "savings":
+        activated = None
+        if os.path.isfile(LAUNCHD_PLIST):
+            with open(LAUNCHD_PLIST, "rb") as handle:
+                value = plistlib.load(handle).get("EnvironmentVariables", {}).get(usage.ENV)
+                if value and str(value).isdigit():
+                    activated = int(value)
+        formatting.emit(usage.report(SINK_DB_PATH, args.days, activated=activated))
     if action == "sync":
-        formatting.emit(run_sink_sync(
+        options = dict(
             account_query=args.account, max_chats=args.chats, max_chat_pages=args.max_chat_pages,
             max_msg_pages_per_chat=args.max_pages_per_chat, force=args.force,
             reconcile_hours=args.reconcile_hours, scheduled=args.scheduled, adaptive=args.adaptive, dry_run=args.dry_run,
-        ))
+        )
+        epoch = os.environ.get(usage.ENV, "")
+        if args.scheduled and args.adaptive and not args.dry_run and epoch.isdigit():
+            formatting.emit(usage.measure(run_sink_sync, SINK_DB_PATH, int(epoch), **options))
+        else:
+            formatting.emit(run_sink_sync(**options))
     if action == "backfill":
         formatting.emit(run_sink_backfill(
             days=args.days, chat_id=args.chat, account_query=args.account,

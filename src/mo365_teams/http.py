@@ -5,11 +5,22 @@ from __future__ import annotations
 import http.client
 import json
 import ssl
+import threading
 import time
 import urllib.error
 import urllib.request
 
 from .config import AMS_CLIENT_VERSION, CliError, redact
+
+_attempt_lock = threading.Lock()
+_api_attempts = 0
+
+
+def api_attempts():
+    """Process-wide count of Teams JSON request attempts, including retries."""
+    with _attempt_lock:
+        return _api_attempts
+
 
 TRANSIENT_HTTP_STATUSES = {429, 502, 503, 504}
 BROWSER_USER_AGENT = (
@@ -23,13 +34,18 @@ def urlopen_with_retry(
     timeout: float = 25,
     retryable: bool | None = None,
     timeout_msg: str = "Teams request timed out. Check the connection and retry.",
+    *, count_api: bool = False,
 ) -> tuple[int, bytes]:
     method = (req.get_method() or "GET").upper()
     allow_retry = (method == "GET") if retryable is None else bool(retryable)
     max_attempts = 3 if allow_retry else 1
     last_exc: Exception | None = None
 
+    global _api_attempts
     for attempt in range(max_attempts):
+        if count_api:
+            with _attempt_lock:
+                _api_attempts += 1
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return resp.status, resp.read()
@@ -84,7 +100,7 @@ def request_json(
         data = json.dumps(payload).encode()
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    return urlopen_with_retry(req, timeout=timeout)
+    return urlopen_with_retry(req, timeout=timeout, count_api=True)
 
 
 def parse_json(status: int, raw: bytes, what: str):

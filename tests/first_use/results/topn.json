@@ -1,0 +1,390 @@
+{
+  "topncontrol": [
+    {
+      "id": 9,
+      "correct": true,
+      "seconds": 6.782,
+      "answer": "635587",
+      "calls": [
+        [
+          "/bin/zsh -lc './teams sink brief --scope 青竹 --day today --limit 1'",
+          0,
+          268,
+          ""
+        ]
+      ],
+      "usage": {
+        "input_tokens": 28373,
+        "cached_input_tokens": 26775,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 53,
+        "reasoning_output_tokens": 0
+      }
+    },
+    {
+      "id": 19,
+      "correct": true,
+      "seconds": 6.761,
+      "answer": "831820,119666",
+      "calls": [
+        [
+          "/bin/zsh -lc './teams sink brief --scope 星海 --day today --limit 2 --fields text,sender'",
+          0,
+          296,
+          ""
+        ]
+      ],
+      "usage": {
+        "input_tokens": 28377,
+        "cached_input_tokens": 28055,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 61,
+        "reasoning_output_tokens": 0
+      }
+    },
+    {
+      "id": 29,
+      "correct": true,
+      "seconds": 7.253,
+      "answer": "545355,609289,115359",
+      "calls": [
+        [
+          "/bin/zsh -lc './teams sink brief --scope 松林 --day today --limit 3 --fields text,sender'",
+          0,
+          376,
+          ""
+        ]
+      ],
+      "usage": {
+        "input_tokens": 28403,
+        "cached_input_tokens": 28055,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 64,
+        "reasoning_output_tokens": 0
+      }
+    },
+    {
+      "id": 39,
+      "correct": true,
+      "seconds": 6.46,
+      "answer": "611951",
+      "calls": [
+        [
+          "/bin/zsh -lc './teams sink brief --scope 长风 --day today --limit 1'",
+          0,
+          268,
+          ""
+        ]
+      ],
+      "usage": {
+        "input_tokens": 28373,
+        "cached_input_tokens": 26775,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 53,
+        "reasoning_output_tokens": 0
+      }
+    },
+    {
+      "id": 49,
+      "correct": true,
+      "seconds": 6.563,
+      "answer": "561940,620589",
+      "calls": [
+        [
+          "/bin/zsh -lc './teams sink brief --scope 白鲸 --day today --limit 2 --fields text,sender'",
+          0,
+          301,
+          ""
+        ]
+      ],
+      "usage": {
+        "input_tokens": 28381,
+        "cached_input_tokens": 28055,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 61,
+        "reasoning_output_tokens": 0
+      }
+    },
+    {
+      "id": 59,
+      "correct": true,
+      "seconds": 6.474,
+      "answer": "135338,162682,735746",
+      "calls": [
+        [
+          "/bin/zsh -lc './teams sink brief --scope 晨曦 --day today --limit 3 --fields text,sender'",
+          0,
+          377,
+          ""
+        ]
+      ],
+      "usage": {
+        "input_tokens": 28408,
+        "cached_input_tokens": 24344,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 66,
+        "reasoning_output_tokens": 0
+      }
+    },
+    {
+      "id": 69,
+      "correct": true,
+      "seconds": 6.627,
+      "answer": "729510",
+      "calls": [
+        [
+          "/bin/zsh -lc './teams sink brief --scope 溪谷 --day today --limit 1 --fields text,sender'",
+          0,
+          218,
+          ""
+        ]
+      ],
+      "usage": {
+        "input_tokens": 28355,
+        "cached_input_tokens": 26775,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 60,
+        "reasoning_output_tokens": 0
+      }
+    },
+    {
+      "id": 79,
+      "correct": true,
+      "seconds": 10.366,
+      "answer": "511262,911100",
+      "calls": [
+        [
+          "/bin/zsh -lc './teams sink brief --scope 秋月 --day today --limit 2 --fields text,sender'",
+          0,
+          301,
+          ""
+        ],
+        [
+          "/bin/zsh -lc './teams sink brief --help'",
+          0,
+          2342,
+          ""
+        ]
+      ],
+      "usage": {
+        "input_tokens": 43308,
+        "cached_input_tokens": 42345,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 170,
+        "reasoning_output_tokens": 33
+      }
+    },
+    {
+      "id": 99,
+      "correct": true,
+      "seconds": 6.736,
+      "answer": "206051",
+      "calls": [
+        [
+          "/bin/zsh -lc './teams sink brief --scope 飞鸟 --day today --limit 1'",
+          0,
+          273,
+          ""
+        ]
+      ],
+      "usage": {
+        "input_tokens": 28376,
+        "cached_input_tokens": 26775,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 53,
+        "reasoning_output_tokens": 0
+      }
+    }
+  ],
+  "topn": [
+    {
+      "id": 9,
+      "correct": true,
+      "seconds": 6.715,
+      "answer": "635587",
+      "calls": [
+        [
+          "/bin/zsh -lc './teams sink brief --scope 青竹 --day today --limit 1 --fields text,sender'",
+          0,
+          218,
+          ""
+        ]
+      ],
+      "usage": {
+        "input_tokens": 28416,
+        "cached_input_tokens": 26806,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 58,
+        "reasoning_output_tokens": 0
+      }
+    },
+    {
+      "id": 19,
+      "correct": true,
+      "seconds": 6.836,
+      "answer": "831820,119666",
+      "calls": [
+        [
+          "/bin/zsh -lc './teams sink brief --scope 星海 --day today --limit 2 --fields text,sender'",
+          0,
+          296,
+          ""
+        ]
+      ],
+      "usage": {
+        "input_tokens": 28439,
+        "cached_input_tokens": 26806,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 61,
+        "reasoning_output_tokens": 0
+      }
+    },
+    {
+      "id": 29,
+      "correct": true,
+      "seconds": 6.33,
+      "answer": "545355,609289,115359",
+      "calls": [
+        [
+          "/bin/zsh -lc './teams sink brief --scope 松林 --day today --limit 3 --fields text,sender'",
+          0,
+          376,
+          ""
+        ]
+      ],
+      "usage": {
+        "input_tokens": 28476,
+        "cached_input_tokens": 26806,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 75,
+        "reasoning_output_tokens": 0
+      }
+    },
+    {
+      "id": 39,
+      "correct": true,
+      "seconds": 6.733,
+      "answer": "611951",
+      "calls": [
+        [
+          "/bin/zsh -lc './teams sink brief --scope 长风 --day today --limit 1 --fields text,sender'",
+          0,
+          218,
+          ""
+        ]
+      ],
+      "usage": {
+        "input_tokens": 28427,
+        "cached_input_tokens": 28086,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 69,
+        "reasoning_output_tokens": 0
+      }
+    },
+    {
+      "id": 49,
+      "correct": true,
+      "seconds": 6.908,
+      "answer": "561940,620589",
+      "calls": [
+        [
+          "/bin/zsh -lc './teams sink brief --scope 白鲸 --day today --limit 2 --fields text,sender'",
+          0,
+          301,
+          ""
+        ]
+      ],
+      "usage": {
+        "input_tokens": 28443,
+        "cached_input_tokens": 28086,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 61,
+        "reasoning_output_tokens": 0
+      }
+    },
+    {
+      "id": 59,
+      "correct": true,
+      "seconds": 6.636,
+      "answer": "135338,162682,735746",
+      "calls": [
+        [
+          "/bin/zsh -lc './teams sink brief --scope 晨曦 --day today --limit 3 --fields text,sender'",
+          0,
+          377,
+          ""
+        ]
+      ],
+      "usage": {
+        "input_tokens": 28481,
+        "cached_input_tokens": 28087,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 77,
+        "reasoning_output_tokens": 0
+      }
+    },
+    {
+      "id": 69,
+      "correct": true,
+      "seconds": 6.832,
+      "answer": "729510",
+      "calls": [
+        [
+          "/bin/zsh -lc './teams sink brief --scope 溪谷 --day today --limit 1 --fields text,sender'",
+          0,
+          218,
+          ""
+        ]
+      ],
+      "usage": {
+        "input_tokens": 28417,
+        "cached_input_tokens": 26806,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 60,
+        "reasoning_output_tokens": 0
+      }
+    },
+    {
+      "id": 79,
+      "correct": true,
+      "seconds": 6.846,
+      "answer": "511262,911100",
+      "calls": [
+        [
+          "/bin/zsh -lc './teams sink brief --scope 秋月 --day today --limit 2 --fields text,sender'",
+          0,
+          301,
+          ""
+        ]
+      ],
+      "usage": {
+        "input_tokens": 28454,
+        "cached_input_tokens": 26806,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 72,
+        "reasoning_output_tokens": 0
+      }
+    },
+    {
+      "id": 99,
+      "correct": true,
+      "seconds": 6.75,
+      "answer": "206051",
+      "calls": [
+        [
+          "/bin/zsh -lc './teams sink brief --scope 飞鸟 --day today --limit 1 --fields text,sender'",
+          0,
+          223,
+          ""
+        ]
+      ],
+      "usage": {
+        "input_tokens": 28419,
+        "cached_input_tokens": 26806,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 58,
+        "reasoning_output_tokens": 0
+      }
+    }
+  ]
+}

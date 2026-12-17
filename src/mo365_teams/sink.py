@@ -14,18 +14,24 @@ import plistlib
 import re
 import sqlite3
 import subprocess
+import sys
 import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from html import unescape
 
-try:
-    import duckdb
-except ImportError:
-    duckdb = None
+from . import agent_read, auth, batch, config, files, formatting, migrations, session as sess_mod, sync_budget
 
-from . import auth, config, files, formatting, migrations, session as sess_mod
+
+def _duckdb():
+    try:
+        import duckdb
+        return duckdb
+    except ImportError:
+        return None
+
+
 
 SINK_DIR = os.path.expanduser(
     os.environ.get("MO365_TEAMS_SINK_DIR", "~/.local/state/mo365-teams")
@@ -444,6 +450,144 @@ def _should_pause_for_2fa(con: sqlite3.Connection) -> bool:
     return True
 
 
+def _activity(con, start, end):
+    return [r[0] / 1000 for r in con.execute(
+        "SELECT sent_ts_ms FROM messages WHERE sent_ts_ms BETWEEN ? AND ? ORDER BY sent_ts_ms",
+        (int(start * 1000), int(end * 1000)),
+    )]
+
+
+def _last_poll(con):
+    return con.execute(
+        "SELECT started_at, finished_at, status FROM sync_runs "
+        "WHERE mode IN ('scheduled','incremental') ORDER BY run_id DESC LIMIT 1"
+    ).fetchone()
+
+
+def _poll_plan(con, now):
+    from .cadence import interval_minutes
+    last = _last_poll(con)
+    started = config.parse_sent_at(last["started_at"]) if last and last["status"] == "ok" else None
+    if not started or started.timestamp() > now:
+        return {"due": True, "reason": "no_reliable_poll"}
+    interval = interval_minutes(_activity(con, now - 30 * 86400, now), now)
+    # Allow small launchd jitter so a slightly early tick doesn't double the wait.
+    elapsed = now - started.timestamp()
+    return {"due": elapsed >= interval * 60 - 30, "interval_min": interval,
+            "elapsed_sec": int(elapsed)}
+
+
+def sink_cadence(days=14, db_path=None):
+    from .cadence import replay
+    if not 1 <= days <= 90:
+        raise config.CliError({"error": "days", "message": "Choose 1 to 90 days."})
+    now = time.time()
+    end = int(now // 900) * 900
+    start = end - days * 86400
+    con = open_sink_db(db_path, read_only=True)
+    try:
+        con.execute("BEGIN")
+        observed = dict(con.execute("""
+            SELECT count(*) AS polls, coalesce(sum(messages_upserted=0),0) AS zero_write_polls,
+                   coalesce(sum(api_calls),0) AS recorded_calls,
+                   coalesce(sum(CASE WHEN messages_upserted=0 THEN api_calls ELSE 0 END),0) AS zero_write_calls,
+                   min(started_at) AS first_poll, max(started_at) AS last_poll
+            FROM sync_runs WHERE mode='scheduled' AND status='ok' AND started_at>=? AND started_at<?
+        """, tuple(datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") for t in (start,end))).fetchone())
+        events = _activity(con, start - 30 * 86400, end)
+        plan = _poll_plan(con, now)
+    finally:
+        con.close()
+    return {"days": days, "end_epoch": end, "observed": observed, "plan": plan,
+            "simulation": replay(events, start, end)}
+
+
+def _recent_snapshot(con):
+    con.execute("BEGIN")
+    last = _last_poll(con)
+    started = config.parse_sent_at(last["started_at"]) if last else None
+    now = datetime.now(timezone.utc)
+    age = int((now - started).total_seconds()) if started else None
+    return dict(last) if last else None, age, now
+
+
+def sink_recent(since="24h", chat="", mentions=False, limit=20, chars=180, db_path=None,
+                *, cursor="", max_age_sec=None, compact=False, etag=False, if_none_match=None):
+    con = open_sink_db(db_path, read_only=True)
+    try:
+        return _recent_page(con, *_recent_snapshot(con), since=since, chat=chat, mentions=mentions,
+                            limit=limit, chars=chars, cursor=cursor, max_age_sec=max_age_sec,
+                            compact=compact, etag=etag, if_none_match=if_none_match)
+    finally:
+        con.close()
+
+
+def sink_batch(raw: bytes, db_path=None):
+    try:
+        requests = batch.parse_batch(raw)
+    except ValueError as exc:
+        raise config.CliError({"error": "batch", "message": str(exc)}) from None
+    con = open_sink_db(db_path, read_only=True)
+    try:
+        snapshot = _recent_snapshot(con)
+        results = []
+        for index, request in enumerate(requests):
+            try:
+                results.append(_recent_page(con, *snapshot, compact=True, etag=True, **request))
+            except config.CliError as exc:
+                raise config.CliError({**exc.payload, "index": index}) from None
+        return {"engine": "batch", "api_calls": 0, "results": results}
+    finally:
+        con.close()
+
+
+def _recent_page(con, poll, age, now, *, since="24h", chat="", mentions=False, limit=20, chars=180,
+                 cursor="", max_age_sec=None, compact=False, etag=False, if_none_match=None):
+    try:
+        cutoff = config.parse_since_cutoff(since, now=now)
+    except (OverflowError, ValueError):
+        raise config.CliError({"error": "since", "message": "Time range out of bounds."}) from None
+    conditions = ["m.deleted=0", "m.sent_ts_ms>=?"]
+    params = [int(cutoff.timestamp()*1000) if cutoff else 0]
+    if chat:
+        conditions.append("m.chat_id=?")
+        params.append(chat)
+    if mentions:
+        conditions.append("m.mentions_me=1")
+    if cursor:
+        try:
+            ts, cid, mid = agent_read.decode_cursor(cursor)
+        except (ValueError, RecursionError):
+            raise config.CliError({"error": "cursor", "message": "Use the previous next_cursor."}) from None
+        conditions.append("""(m.sent_ts_ms < ? OR (m.sent_ts_ms = ? AND
+                          (m.chat_id > ? OR (m.chat_id = ? AND m.message_id < ?))))""")
+        params.extend([ts, ts, cid, cid, mid])
+    state = agent_read.freshness(poll, age, 900 if max_age_sec is None else max_age_sec)
+    withheld = max_age_sec is not None and state != "fresh"
+    meta = {"sink": True, "engine": "recent", "api_calls": 0,
+            "last_poll": poll, "poll_age_sec": age, "freshness": state,
+            "withheld": withheld, "next_cursor": None}
+    rows = [] if withheld else con.execute(f"""
+        SELECT m.sent_ts_ms AS ts_ms, m.chat_id AS chat, c.title AS chat_title, m.message_id AS id,
+               m.sent_at, m.sender_name AS sender, m.mentions_me, m.attachment_count,
+               substr(m.text_readable,1,?) AS text, length(m.text_readable)>? AS truncated
+        FROM messages m LEFT JOIN chats c ON c.chat_id=m.chat_id
+        WHERE {' AND '.join(conditions)}
+        ORDER BY m.sent_ts_ms DESC, m.chat_id, m.message_id DESC LIMIT ?
+    """, (chars, chars, *params, limit+1)).fetchall()
+    if len(rows) > limit:
+        meta["next_cursor"] = agent_read.encode_cursor(dict(rows[limit-1]))
+    messages = [dict(row) for row in rows[:limit]]
+    for message in messages:
+        del message["ts_ms"]
+    payload = {**meta, "has_more": len(rows) > limit, "count": len(messages), "messages": messages}
+    if etag or if_none_match is not None:
+        payload = agent_read.conditional(payload, if_none_match)
+        if payload.get("unchanged"):
+            return payload
+    return agent_read.compact(payload) if compact else payload
+
+
 def run_sink_sync(
     account_query: str = "",
     max_chats: int = 60,
@@ -454,6 +598,7 @@ def run_sink_sync(
     scheduled: bool = False,
     dry_run: bool = False,
     db_path: str | None = None,
+    adaptive: bool = False,
 ) -> dict:
     started_at = _now_iso()
     t0 = time.monotonic()
@@ -464,7 +609,14 @@ def run_sink_sync(
         "max_chats": max_chats, "max_chat_pages": max_chat_pages,
         "force": bool(force), "reconcile_hours": reconcile_hours,
     }
+    learn = scheduled and adaptive and not (force or reconcile_hours or account_query)
     if dry_run:
+        if learn and os.path.isfile(db_path or SINK_DB_PATH):
+            con = open_sink_db(db_path, read_only=True)
+            try:
+                plan["cadence"] = _poll_plan(con, time.time())
+            finally:
+                con.close()
         return plan
 
     with _SyncLock() as acquired:
@@ -474,6 +626,11 @@ def run_sink_sync(
         try:
             if scheduled and _should_pause_for_2fa(con):
                 return {**plan, "status": "paused_2fa", "message": "Paused after interactive_login_required; run 'mo365-teams login' to resume."}
+
+            if learn:
+                plan["cadence"] = _poll_plan(con, time.time())
+                if not plan["cadence"]["due"]:
+                    return {**plan, "status": "skipped_quiet", "api_calls": 0}
 
             run_id = con.execute("INSERT INTO sync_runs(started_at, mode, status) VALUES (?, ?, 'running')", (started_at, plan["mode"])).lastrowid
             con.commit()
@@ -500,7 +657,10 @@ def run_sink_sync(
                 raw_convs = raw_convs[:max_chats]
                 chats_scanned = len(raw_convs)
 
-                summaries, need_hydrate = [], []
+                summaries = []
+                now = time.time()
+                misses = {}
+                skipped_profiles = set()
                 for conv in raw_convs:
                     cid = conv.get("id") or ""
                     if not cid or cid == "48:notifications":
@@ -509,20 +669,35 @@ def run_sink_sync(
                     horizon_raw = str((conv.get("properties") or {}).get("consumptionhorizon") or "")
                     s["horizon_read_id"] = horizon_raw.split(";", 1)[0] if horizon_raw else ""
                     summaries.append(s)
-                    if s["kind"] == "1:1" and s["other_oid"] and s["other_oid"] not in session.profiles:
-                        need_hydrate.append(s)
-                if need_hydrate:
-                    session.hydrate(need_hydrate)
-                    api_calls += len(need_hydrate)
-                session.hydrate([s for s in summaries if s["kind"] == "1:1" and not s["title"]])
+                    oid = s["other_oid"]
+                    if s["kind"] != "1:1" or not oid or oid in session.profiles:
+                        continue
+                    key = sync_budget.cache_key("profile_miss", account_upn, oid)
+                    if learn and not sync_budget.profile_retry_due(migrations.read_meta(con, key), now, learn):
+                        skipped_profiles.add(oid)
+                        continue
+                    misses[oid] = key
+
+                # Preserve existing title/email when skipping a failed directory lookup.
+                session.hydrate([s for s in summaries if s["kind"] == "1:1"
+                                 and s["other_oid"] not in skipped_profiles])
+                api_calls += len(misses)
+                if learn:
+                    for oid, key in misses.items():
+                        if session.profiles.get(oid):
+                            con.execute("DELETE FROM schema_meta WHERE key=?", (key,))
+                        elif oid in session.profiles:
+                            con.execute("INSERT OR REPLACE INTO schema_meta(key,value) VALUES (?,?)",
+                                        (key, str(now)))
                 _persist_session_profiles(con, session)
 
-                # 1b. Sync sidebar Favorites & UserCreated folders (1 CSA API call, graceful fallback)
                 folder_map: dict[str, dict] = {}
                 folders_synced = 0
+                folder_key = sync_budget.cache_key("folders", account_upn)
+                refresh_folders = sync_budget.folder_due(migrations.read_meta(con, folder_key), now, learn)
                 try:
-                    raw_folders = sess_mod.fetch_conversation_folders(session.account)
-                    api_calls += 1
+                    raw_folders = sess_mod.fetch_conversation_folders(session.account) if refresh_folders else []
+                    api_calls += int(refresh_folders)
                     folders_synced = len(raw_folders)
                     for f in raw_folders:
                         for cid in f["conversation_ids"]:
@@ -660,6 +835,10 @@ def run_sink_sync(
                                 (existing_cid,),
                             )
                     _persist_session_profiles(con, session)
+                    # An empty result may mean CSA is unavailable. Never cache that as a success.
+                    if learn:
+                        con.execute("INSERT OR REPLACE INTO schema_meta(key,value) VALUES (?,?)",
+                                    (folder_key, str(now)))
                 con.commit()
 
                 def pull_chat(item):
@@ -735,17 +914,19 @@ def run_sink_sync(
                     """
                     UPDATE sync_runs
                     SET finished_at = ?, account_upn = ?, chats_scanned = ?, chats_updated = ?,
-                        messages_upserted = ?, attachments_indexed = ?, api_calls = ?, duration_ms = ?, status = 'ok'
+                        messages_upserted = ?, attachments_indexed = ?, api_calls = ?, duration_ms = ?, status = ?
                     WHERE run_id = ?
                     """,
-                    (_now_iso(), account_upn, chats_scanned, chats_updated, msgs_upserted, atts_indexed, api_calls, duration_ms, run_id),
+                    (_now_iso(), account_upn, chats_scanned, chats_updated, msgs_upserted, atts_indexed, api_calls, duration_ms,
+                     "partial" if chat_errors else "ok", run_id),
                 )
                 con.commit()
                 return {
-                    **plan, "run_id": run_id, "status": "ok", "account": account_upn,
+                    **plan, "run_id": run_id, "status": "partial" if chat_errors else "ok", "account": account_upn,
                     "chats_scanned": chats_scanned, "chats_changed": len(changed), "chats_updated": chats_updated,
                     "messages_upserted": msgs_upserted, "attachments_indexed": atts_indexed,
                     "folders_synced": folders_synced,
+                    "folder_cache_hit": not refresh_folders, "profile_lookups_skipped": len(skipped_profiles),
                     "api_calls": api_calls, "duration_ms": duration_ms, "chat_errors": chat_errors,
                 }
             except config.CliError as exc:
@@ -906,7 +1087,7 @@ def sink_status(db_path: str | None = None) -> dict:
     if not os.path.isfile(path):
         return {
             "exists": False, "db_path": path, "blobs_dir": SINK_BLOBS_DIR,
-            "duckdb_version": duckdb.__version__ if duckdb is not None else None,
+            "duckdb_version": getattr(_duckdb(), "__version__", None),
             "launchd_installed": os.path.isfile(LAUNCHD_PLIST),
             "message": "Sink DB not created yet. Run 'mo365-teams sink sync' to initialize.",
         }
@@ -931,7 +1112,7 @@ def sink_status(db_path: str | None = None) -> dict:
         "exists": True, "db_path": path, "db_size_bytes": db_size,
         "schema_version": schema_ver, "views_synced": views_synced,
         "blobs_dir": SINK_BLOBS_DIR, "blobs_count": blob_count, "blobs_size_bytes": blob_bytes,
-        "duckdb_version": duckdb.__version__ if duckdb is not None else None,
+        "duckdb_version": getattr(_duckdb(), "__version__", None),
         "launchd_installed": os.path.isfile(LAUNCHD_PLIST),
         "counts": counts,
         "oldest_message_at": span["oldest"] if span else None,
@@ -1019,9 +1200,9 @@ def sink_search(
 
 
 def _open_duckdb_attached(db_path: str, lock_external: bool = False):
-    if duckdb is None:
+    if _duckdb() is None:
         raise RuntimeError("duckdb Python package is not installed")
-    con = duckdb.connect(":memory:")
+    con = _duckdb().connect(":memory:")
     try:
         con.execute("LOAD sqlite;")
     except Exception:
@@ -1130,7 +1311,7 @@ def sink_query(sql: str, engine: str = "duckdb", limit: int = 200, db_path: str 
         raise config.CliError({"error": "sql", "message": str(exc)}) from exc
 
     if engine == "duckdb":
-        if duckdb is None:
+        if _duckdb() is None:
             raise config.CliError({"error": "no_duckdb", "message": "duckdb is not installed in this venv. Re-run install.sh or pass --engine sqlite."})
         dcon = _open_duckdb_attached(path, lock_external=True)
         try:
@@ -1162,7 +1343,7 @@ def sink_stats(days: int = 30, by: str = "overview", limit: int = 15, engine: st
     if not os.path.isfile(path):
         raise config.CliError({"error": "no_sink", "message": "Sink DB does not exist yet. Run 'mo365-teams sink sync' first."})
     cutoff_ms = int((datetime.now(timezone.utc) - timedelta(days=max(days, 1))).timestamp() * 1000)
-    eng = "duckdb" if (engine == "duckdb" and duckdb is not None) else "sqlite"
+    eng = "duckdb" if (engine == "duckdb" and _duckdb() is not None) else "sqlite"
 
     def run_sql(sql_text: str):
         return sink_query(sql_text, engine=eng, limit=limit, db_path=path)["rows"]
@@ -1378,7 +1559,7 @@ def sink_export(
             where = f" WHERE sent_ts_ms >= {int(cutoff.timestamp() * 1000)}"
 
     if fmt == "parquet":
-        if duckdb is None:
+        if _duckdb() is None:
             raise config.CliError({"error": "no_duckdb", "message": "Parquet export requires DuckDB."})
         dcon = _open_duckdb_attached(path, lock_external=False)
         try:
@@ -1401,22 +1582,25 @@ def sink_export(
     return {**plan, "rows": count, "size_bytes": os.path.getsize(dest)}
 
 
-def sink_schedule(action: str = "status", interval_sec: int = 900, dry_run: bool = False) -> dict:
+def sink_schedule(action: str = "status", interval_sec: int = 900, dry_run: bool = False, adaptive: bool = False) -> dict:
     bin_path = os.path.expanduser("~/.local/bin/mo365-teams")
     if action == "status":
         loaded = False
         if os.path.isfile(LAUNCHD_PLIST):
             loaded = subprocess.run(["launchctl", "list", LAUNCHD_LABEL], capture_output=True, text=True).returncode == 0
         interval = None
+        adaptive = False
         if os.path.isfile(LAUNCHD_PLIST):
             try:
                 with open(LAUNCHD_PLIST, "rb") as handle:
-                    interval = plistlib.load(handle).get("StartInterval")
+                    job = plistlib.load(handle)
+                    interval = job.get("StartInterval")
+                    adaptive = "--adaptive" in job.get("ProgramArguments", [])
             except Exception:
                 pass
         return {
             "label": LAUNCHD_LABEL, "plist": LAUNCHD_PLIST, "log": LAUNCHD_LOG,
-            "installed": os.path.isfile(LAUNCHD_PLIST), "loaded": loaded, "interval_sec": interval,
+            "installed": os.path.isfile(LAUNCHD_PLIST), "loaded": loaded, "adaptive": adaptive, "interval_sec": interval,
         }
     if action == "uninstall":
         res = {"ok": True, "dry_run": bool(dry_run), "operation": "schedule-uninstall", "label": LAUNCHD_LABEL, "plist": LAUNCHD_PLIST}
@@ -1427,10 +1611,12 @@ def sink_schedule(action: str = "status", interval_sec: int = 900, dry_run: bool
             os.remove(LAUNCHD_PLIST)
         return res
 
+    if adaptive and interval_sec != 900:
+        raise config.CliError({"error": "interval", "message": "Adaptive polling requires --interval 900."})
     interval = max(int(interval_sec), 300)
     plist_obj = {
         "Label": LAUNCHD_LABEL,
-        "ProgramArguments": [bin_path, "sink", "sync", "--scheduled"],
+        "ProgramArguments": [bin_path, "sink", "sync", "--scheduled"] + (["--adaptive"] if adaptive else []),
         "StartInterval": interval,
         "RunAtLoad": False,
         "StandardOutPath": LAUNCHD_LOG,
@@ -1442,7 +1628,7 @@ def sink_schedule(action: str = "status", interval_sec: int = 900, dry_run: bool
         "ProcessType": "Background",
         "LowPriorityIO": True,
     }
-    res = {"ok": True, "dry_run": bool(dry_run), "operation": "schedule-install", "label": LAUNCHD_LABEL, "plist": LAUNCHD_PLIST, "log": LAUNCHD_LOG, "interval_sec": interval}
+    res = {"ok": True, "dry_run": bool(dry_run), "operation": "schedule-install", "adaptive": adaptive, "label": LAUNCHD_LABEL, "plist": LAUNCHD_PLIST, "log": LAUNCHD_LOG, "interval_sec": interval}
     if dry_run:
         return res
     os.makedirs(os.path.dirname(LAUNCHD_PLIST), exist_ok=True)
@@ -1480,6 +1666,8 @@ def format_sink_text(payload: dict) -> str | None:
         return "\n".join(lines)
     if payload.get("sink") and "messages" in payload:
         lines = [f"Local sink search ({payload.get('engine')}): query={payload.get('query')!r} | hits={payload.get('count')}"]
+        if payload.get("engine") == "recent":
+            lines = [f"Local archive | {payload['freshness']} | withheld={payload['withheld']} | poll={payload.get('last_poll')} | age_sec={payload['poll_age_sec']} | more={payload['has_more']}"]
         for m in payload.get("messages") or []:
             lines.append(f"[{m.get('sent_at') or ''}] {m.get('sender') or '(unknown)'} (id:{m.get('id')}) [{m.get('chat_title')}]")
             body = (m.get("text") or "").strip().splitlines()
@@ -1545,11 +1733,14 @@ def format_sink_text(payload: dict) -> str | None:
 
 def cmd_sink(args) -> None:
     action = getattr(args, "sink_cmd", None)
+    if action in ("brief", "attention", "pending"):
+        from . import brief
+        formatting.emit(brief.read(args))
     if action == "sync":
         formatting.emit(run_sink_sync(
             account_query=args.account, max_chats=args.chats, max_chat_pages=args.max_chat_pages,
             max_msg_pages_per_chat=args.max_pages_per_chat, force=args.force,
-            reconcile_hours=args.reconcile_hours, scheduled=args.scheduled, dry_run=args.dry_run,
+            reconcile_hours=args.reconcile_hours, scheduled=args.scheduled, adaptive=args.adaptive, dry_run=args.dry_run,
         ))
     if action == "backfill":
         formatting.emit(run_sink_backfill(
@@ -1558,6 +1749,21 @@ def cmd_sink(args) -> None:
         ))
     if action == "status":
         formatting.emit(sink_status())
+    if action in ("cadence", "recent", "batch"):
+        if not os.path.isfile(SINK_DB_PATH):
+            raise config.CliError({"error": "no_sink", "message": "Run 'mo365-teams sink sync' first."})
+        if action == "cadence":
+            formatting.emit(sink_cadence(args.days))
+        elif action == "batch":
+            if config.STATE.output_mode == "text" or sys.stdin.isatty():
+                raise config.CliError({"error": "batch", "message": "Pipe a JSON array on stdin and use JSON output."})
+            formatting.emit(sink_batch(sys.stdin.buffer.read(batch.MAX_INPUT_BYTES + 1)))
+        else:
+            if (args.compact or args.etag or args.if_none_match is not None) and config.STATE.output_mode == "text":
+                raise config.CliError({"error": "output", "message": "Compact and conditional reads require JSON output."})
+            formatting.emit(sink_recent(args.since, args.chat, args.mentions, args.limit, args.chars,
+                                        cursor=args.cursor, max_age_sec=args.max_age_sec, compact=args.compact,
+                                        etag=args.etag, if_none_match=args.if_none_match))
     if action == "search":
         formatting.emit(sink_search(
             query=args.query, chat=args.chat, person=args.person,
@@ -1576,7 +1782,7 @@ def cmd_sink(args) -> None:
     if action == "export":
         formatting.emit(sink_export(out_path=args.out, fmt=args.format, table=args.table, since=args.since, dry_run=args.dry_run))
     if action == "schedule":
-        formatting.emit(sink_schedule(action=args.schedule_action, interval_sec=args.interval, dry_run=args.dry_run))
+        formatting.emit(sink_schedule(action=args.schedule_action, interval_sec=args.interval, adaptive=args.adaptive, dry_run=args.dry_run))
     if action == "migrate":
         formatting.emit(sink_migrate(dry_run=args.dry_run))
     if action == "doctor":

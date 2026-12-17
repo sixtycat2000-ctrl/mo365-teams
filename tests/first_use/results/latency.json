@@ -1,0 +1,12 @@
+{
+  "installed_entry_shape": {
+    "runs": 40,
+    "median_ms": 46.63,
+    "p95_ms": 57.3
+  },
+  "fixture_wrapper": {
+    "runs": 40,
+    "median_ms": 53.47,
+    "p95_ms": 69.75
+  }
+}

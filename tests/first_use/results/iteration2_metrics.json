@@ -1,0 +1,269 @@
+{
+  "baseline": {
+    "tasks": 100,
+    "correct": 78,
+    "process_errors": 0,
+    "missing_usage": 0,
+    "total_s": 844.206,
+    "seconds_per_correct": 10.823,
+    "median_s": 8.367,
+    "p95_s": 12.745,
+    "shell_calls": 168,
+    "tool_bytes": 549231,
+    "input_tokens": 4214955,
+    "cached_tokens": 3918512,
+    "uncached_tokens": 296443,
+    "output_tokens": 10043,
+    "reasoning_tokens": 732,
+    "cache_write_tokens": 0
+  },
+  "candidate": {
+    "tasks": 100,
+    "correct": 96,
+    "process_errors": 0,
+    "missing_usage": 0,
+    "total_s": 693.559,
+    "seconds_per_correct": 7.225,
+    "median_s": 6.735,
+    "p95_s": 8.523,
+    "shell_calls": 102,
+    "tool_bytes": 21507,
+    "input_tokens": 2856949,
+    "cached_tokens": 2702558,
+    "uncached_tokens": 154391,
+    "output_tokens": 6618,
+    "reasoning_tokens": 66,
+    "cache_write_tokens": 0
+  },
+  "regressions": [
+    79,
+    83
+  ],
+  "gains": [
+    2,
+    13,
+    17,
+    18,
+    24,
+    27,
+    28,
+    29,
+    37,
+    38,
+    43,
+    48,
+    53,
+    63,
+    68,
+    78,
+    85,
+    89,
+    93,
+    98
+  ],
+  "paired_accuracy_delta_pp_95": [
+    10,
+    27
+  ],
+  "raw_elapsed_ratio": 1.217,
+  "speedup": 1.498,
+  "paired_speedup_95": [
+    1.331,
+    1.704
+  ],
+  "median_paired_speedup": 1.156,
+  "tenfold_without_regression": false,
+  "groups": {
+    "ambiguous": [
+      [
+        1,
+        1
+      ],
+      [
+        0,
+        1
+      ]
+    ],
+    "attachment": [
+      [
+        5,
+        9
+      ],
+      [
+        8,
+        9
+      ]
+    ],
+    "attention": [
+      [
+        9,
+        9
+      ],
+      [
+        9,
+        9
+      ]
+    ],
+    "author": [
+      [
+        9,
+        9
+      ],
+      [
+        9,
+        9
+      ]
+    ],
+    "brief": [
+      [
+        8,
+        9
+      ],
+      [
+        8,
+        9
+      ]
+    ],
+    "distinct": [
+      [
+        0,
+        1
+      ],
+      [
+        1,
+        1
+      ]
+    ],
+    "empty": [
+      [
+        1,
+        1
+      ],
+      [
+        1,
+        1
+      ]
+    ],
+    "fresh": [
+      [
+        2,
+        2
+      ],
+      [
+        2,
+        2
+      ]
+    ],
+    "keyword": [
+      [
+        9,
+        9
+      ],
+      [
+        9,
+        9
+      ]
+    ],
+    "latest": [
+      [
+        9,
+        9
+      ],
+      [
+        9,
+        9
+      ]
+    ],
+    "live": [
+      [
+        1,
+        1
+      ],
+      [
+        1,
+        1
+      ]
+    ],
+    "mention": [
+      [
+        8,
+        9
+      ],
+      [
+        9,
+        9
+      ]
+    ],
+    "missing": [
+      [
+        0,
+        1
+      ],
+      [
+        1,
+        1
+      ]
+    ],
+    "paging": [
+      [
+        1,
+        1
+      ],
+      [
+        1,
+        1
+      ]
+    ],
+    "pending": [
+      [
+        1,
+        9
+      ],
+      [
+        8,
+        9
+      ]
+    ],
+    "self": [
+      [
+        1,
+        1
+      ],
+      [
+        1,
+        1
+      ]
+    ],
+    "span": [
+      [
+        1,
+        1
+      ],
+      [
+        1,
+        1
+      ]
+    ],
+    "today": [
+      [
+        8,
+        9
+      ],
+      [
+        9,
+        9
+      ]
+    ],
+    "yesterday": [
+      [
+        4,
+        9
+      ],
+      [
+        9,
+        9
+      ]
+    ]
+  },
+  "case_sha256": "02c00255525a21f37bb79fbd1fe6e34f93ab8490457e0d02f8b7913ce37a0474"
+}

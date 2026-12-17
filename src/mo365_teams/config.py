@@ -172,7 +172,7 @@ def minutes_left(claims: dict) -> int:
     return int((exp - time.time()) // 60)
 
 
-def parse_since_cutoff(value: str | None) -> datetime | None:
+def parse_since_cutoff(value: str | None, *, now: datetime | None = None) -> datetime | None:
     raw = (value or "").strip()
     if not raw:
         return None
@@ -186,7 +186,7 @@ def parse_since_cutoff(value: str | None) -> datetime | None:
             "d": timedelta(days=amount),
             "w": timedelta(weeks=amount),
         }[unit]
-        return datetime.now(timezone.utc) - delta
+        return (now or datetime.now(timezone.utc)) - delta
     try:
         parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
     except ValueError as exc:

@@ -917,6 +917,11 @@ def emit(payload, code: int = 0) -> None:
     elif STATE.output_mode == "text":
         sys.stdout.write(format_text_output(payload).rstrip("\n") + "\n")
     else:
-        json.dump(payload, sys.stdout, ensure_ascii=False, default=str)
+        compact = isinstance(payload, dict) and (
+            payload.get("engine") in ("batch", "brief") or payload.get("unchanged") is True
+            or (payload.get("engine") == "recent" and "columns" in payload)
+        )
+        json.dump(payload, sys.stdout, ensure_ascii=False, default=str,
+                  separators=(",", ":") if compact else None)
         sys.stdout.write("\n")
     raise SystemExit(code)

@@ -1,0 +1,27 @@
+{
+  "baseline": {
+    "source": "8d383d289058562a07fbc26841f2c1976f0a51ec9c5f690638a8cb07e9c96eca",
+    "fixture": "81e11ae7cc6d8a26fe593193dc1e5c6381fde6d124d12b0b0e38e9c27e8af5ea",
+    "wrapper": "3c2425c05762e3b6b548e785c9cf4e04dcb9663d68a5ebdcd7f1776d4de9d919"
+  },
+  "rejected": {
+    "source": "3a086d453582b4df56bcfc5962180ec39c3867f803d26fbbfaaac452417dd38f",
+    "fixture": "81e11ae7cc6d8a26fe593193dc1e5c6381fde6d124d12b0b0e38e9c27e8af5ea",
+    "wrapper": "06276aacb7796afc18e83d185dd490bec61dd24a7d768ad23577fd6056004e22"
+  },
+  "iteration2": {
+    "source": "224f56feca76a361b008883990c9b7b867f9a295f78a2efefdbf6ebf233f5209",
+    "fixture": "81e11ae7cc6d8a26fe593193dc1e5c6381fde6d124d12b0b0e38e9c27e8af5ea",
+    "wrapper": "06276aacb7796afc18e83d185dd490bec61dd24a7d768ad23577fd6056004e22"
+  },
+  "iteration2_review": {
+    "source": "150c65189eaf58ebfe5814fc23a016df986685da1ae773fd5711602b10d1415e",
+    "fixture": "81e11ae7cc6d8a26fe593193dc1e5c6381fde6d124d12b0b0e38e9c27e8af5ea",
+    "wrapper": "06276aacb7796afc18e83d185dd490bec61dd24a7d768ad23577fd6056004e22"
+  },
+  "candidate": {
+    "source": "71f48c5f3945b794bba66e7eac32596171d1240b6d1b5e53882843edcf2dae55",
+    "fixture": "81e11ae7cc6d8a26fe593193dc1e5c6381fde6d124d12b0b0e38e9c27e8af5ea",
+    "wrapper": "06276aacb7796afc18e83d185dd490bec61dd24a7d768ad23577fd6056004e22"
+  }
+}

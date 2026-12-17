@@ -69,6 +69,9 @@ def _register_sink_commands(sub, common) -> None:
     sink = sub.add_parser("sink", parents=[common], help="Local SQLite (FTS5) + DuckDB message sink, search, analytics & on-demand media")
     sink_sub = sink.add_subparsers(dest="sink_cmd", required=True)
 
+    from . import brief
+    brief.register(sink_sub, common, _dispatch_sink, positive_int, nonnegative, page_limit)
+
     s_sync = sink_sub.add_parser("sync", parents=[common], help="Incremental delta sync of Teams chats & readable messages into local SQLite sink")
     s_sync.add_argument("--account", default="", help="Signed-in account name or email")
     s_sync.add_argument("--chats", type=positive_int, default=60, help="Max recent chats to scan (default: 60)")
@@ -78,6 +81,7 @@ def _register_sink_commands(sub, common) -> None:
     s_sync.add_argument("--reconcile-hours", type=nonnegative, default=0, help="Re-pull chats active within the last N hours to capture edits/reactions")
     s_sync.add_argument("--scheduled", action="store_true", help="Background scheduled mode (respects 6h backoff after Day-7 2FA expiry)")
     s_sync.add_argument("--dry-run", action="store_true", help="Preview sync plan without network or DB writes")
+    s_sync.add_argument("--adaptive", action="store_true", help="Use learned intervals for scheduled polls only")
     s_sync.set_defaults(func=_dispatch_sink)
 
     s_back = sink_sub.add_parser("backfill", parents=[common], help="Resumable historical backfill into local sink")
@@ -91,6 +95,27 @@ def _register_sink_commands(sub, common) -> None:
 
     s_status = sink_sub.add_parser("status", parents=[common], help="Show local sink DB size, row counts, blob cache, DuckDB & last sync run")
     s_status.set_defaults(func=_dispatch_sink)
+
+    report = sink_sub.add_parser("cadence", parents=[common], help="Offline replay of adaptive vs 15-minute polling")
+    report.add_argument("--days", type=positive_int, default=14)
+    report.set_defaults(func=_dispatch_sink)
+
+    recent = sink_sub.add_parser("recent", parents=[common], help="Bounded offline message previews with sync age")
+    recent.add_argument("--since", default="24h")
+    recent.add_argument("--chat", default="", help="Exact archived chat ID")
+    recent.add_argument("--mentions", action="store_true")
+    recent.add_argument("--limit", type=positive_int, default=20)
+    recent.add_argument("--chars", type=positive_int, default=180)
+    recent.add_argument("--max-age-sec", type=nonnegative, help="Withhold rows unless last poll was successful and within this age")
+    recent.add_argument("--compact", action="store_true", help="Lossless JSON table with deduplicated chat references")
+    recent.add_argument("--cursor", default="", help="Resume with next_cursor using the same filters")
+    tags = recent.add_mutually_exclusive_group()
+    tags.add_argument("--etag", action="store_true", help="Include a reusable preview fingerprint (JSON)")
+    tags.add_argument("--if-none-match", help="Return only metadata if this preview fingerprint still matches")
+    recent.set_defaults(func=_dispatch_sink)
+
+    batch = sink_sub.add_parser("batch", parents=[common], help="Read up to 32 offline recent queries from a JSON array on stdin")
+    batch.set_defaults(func=_dispatch_sink)
 
     s_search = sink_sub.add_parser("search", parents=[common], help="Instant offline FTS5 search (EN + CJK) across entire local archive")
     s_search.add_argument("query", help="Search phrase (uses FTS5 trigram for >=3 chars, LIKE for 1-2 chars)")
@@ -136,6 +161,7 @@ def _register_sink_commands(sub, common) -> None:
     s_sched.add_argument("schedule_action", nargs="?", choices=("status", "install", "uninstall"), default="status")
     s_sched.add_argument("--interval", type=positive_int, default=900, help="Sync interval in seconds (default: 900 = 15m, min: 300)")
     s_sched.add_argument("--dry-run", action="store_true", help="Preview LaunchAgent changes without applying")
+    s_sched.add_argument("--adaptive", action="store_true", help="Learn polling intervals on 900s ticks")
     s_sched.set_defaults(func=_dispatch_sink)
 
     s_mig = sink_sub.add_parser("migrate", parents=[common], help="Apply pending SQLite schema/view migrations safely (with pre-migration online backup)")

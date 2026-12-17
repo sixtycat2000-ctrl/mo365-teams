@@ -46,19 +46,17 @@ Installs the `ms-teams` package into `~/.local/share/ms-teams/venv` (Python 3.13
 
 ## Personal workflow
 
-Start with the user's question. Use these commands directly or let an agent
-translate a free-form request. The CLI recognizes the explicit Chinese
-shortcuts below and a limited set of question patterns.
+Agents translate natural-language requests into commands and flags. The CLI
+accepts Chinese chat titles, names, search terms and message text as arguments.
 
 ```bash
 ms-teams today
-ms-teams 今天有什么需要关注的
-ms-teams 今天谁回复了我
+ms-teams messages --replies-to-me --today
 ms-teams messages --replies-to-me --since 7d
 ms-teams preferences
 ms-teams preferences Atlas
 ms-teams messages Atlas --since 7d --count
-ms-teams "Atlas 最近7天有多少条消息？"
+ms-teams messages "项目群" --since 7d --count
 ```
 
 `today` ranks incoming archive messages by whether a direct quoted reply
@@ -83,8 +81,7 @@ names take precedence. Sending never uses learned preference rankings.
 
 ```bash
 ms-teams send me "Remember the release checklist"
-ms-teams 回复我自己 "Reminder"
-ms-teams 发给 "Alice" "Ready for review" --dry-run
+ms-teams send "小王" "可以评审了" --dry-run
 ms-teams send "Alice" "Done" --agent codex --dry-run
 ms-teams activity --agent --since 7d
 ms-teams activity --agent codex --replies --since 30d

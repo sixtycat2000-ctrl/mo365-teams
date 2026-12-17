@@ -5,7 +5,7 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -94,8 +94,10 @@ class Portfolio(unittest.TestCase):
         self.assertEqual(
             self.invoke("messages", "atlas", "--since", "7d", "--count")["count"], 2
         )
-        self.assertEqual(self.invoke("谁回复了我")["rows"][0]["text"], "发布")
-        focus = self.invoke("今天有什么需要关注的")
+        self.assertEqual(
+            self.invoke("messages", "--replies-to-me")["rows"][0]["text"], "发布"
+        )
+        focus = self.invoke("today")
         self.assertEqual(focus["rows"][0]["id"], "2")
         self.assertIn("reply_to_me", focus["rows"][0]["reasons"])
         self.assertEqual(
@@ -243,9 +245,7 @@ class Portfolio(unittest.TestCase):
         self.assertEqual(result["count"], 1)
         self.assertEqual(self.invoke("preferences", "Atlas")["rows"][0]["chat"], "a")
         self.insert(2, "b", mine=1)
-        self.assertEqual(
-            self.invoke("messages", "Atlas", code=2)["error"], "ambiguous"
-        )
+        self.assertEqual(self.invoke("messages", "Atlas", code=2)["error"], "ambiguous")
         self.assertEqual(
             self.invoke("messages", "--in", "Atlas delivery", "--count")["count"], 1
         )
@@ -294,16 +294,35 @@ class Portfolio(unittest.TestCase):
         self.c.rollback()
         self.assertFalse(self.invoke("events")["events"])
 
-    def test_chinese_intent_and_send_alias(self):
+    def test_only_structured_commands_accept_chinese_arguments(self):
         self.insert(1, mine=1)
-        self.assertEqual(self.invoke("Atlas 最近7天有多少条消息？")["count"], 1)
-        p = cli.build_parser()
-        for args in (["回复我自己", "OK"], ["发给我自己", "OK"], ["发给", "me", "OK"]):
-            cmd = p.parse_args(args)
-            self.assertEqual(
-                (cmd.cmd, cmd.recipient, cmd.body, cmd.dry_run),
-                ("send", "me", "OK", False),
-            )
+        self.assertEqual(
+            self.invoke("messages", "Atlas", "--since", "7d", "--count")["count"], 1
+        )
+        self.assertEqual(self.invoke("search", "发布", "--count")["count"], 1)
+        parser = cli.build_parser()
+        for args in (
+            ["今天有什么需要关注的"],
+            ["今天有什么需要关注"],
+            ["常用群"],
+            ["谁回复了我"],
+            ["今天谁回复了我"],
+            ["今天谁@了我"],
+            ["今天谁提到了我"],
+            ["Atlas 最近7天有多少条消息？"],
+            ["回复我自己", "OK"],
+            ["发给我自己", "OK"],
+            ["发给", "小王", "OK"],
+        ):
+            with (
+                self.subTest(args=args),
+                redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit) as err,
+            ):
+                parser.parse_args(args)
+            self.assertEqual(err.exception.code, 2)
+        cmd = parser.parse_args(["send", "小王", "今天谁回复了我？"])
+        self.assertEqual((cmd.recipient, cmd.body), ("小王", "今天谁回复了我？"))
 
     def test_latest_watch_can_see_commit_without_event_replay(self):
         import threading

@@ -175,39 +175,7 @@ class TeamsParser(argparse.ArgumentParser):
         if i >= len(argv):
             return super().parse_args(argv, namespace)
         name, tail = argv[i], argv[i + 1 :]
-        chinese = {
-            "今天有什么需要关注的": "today",
-            "今天有什么需要关注": "today",
-            "常用群": "preferences",
-            "谁回复了我": "messages --replies-to-me",
-            "发给": "send",
-            "发给我自己": "send me",
-            "回复我自己": "send me",
-        }
-        # Only read-only templates accept a whole sentence. Message bodies
-        # are argv values, never parsed as flags or executed as shell commands.
-        question = name.rstrip("？?")
-        count = re.fullmatch(
-            r"(.+?)\s*最近\s*([1-9]\d*)\s*天(?:有)?(?:多少|几)条?消息", question
-        )
-        if count:
-            argv[i:] = [
-                "messages",
-                count[1].strip(),
-                "--since",
-                count[2] + "d",
-                "--count",
-                *tail,
-            ]
-        elif question in ("今天谁回复了我", "今天谁@了我", "今天谁提到了我"):
-            argv[i:] = (
-                ["messages", "--replies-to-me"] if "回复" in name else ["mentions"]
-            ) + ["--today", *tail]
-        elif question in ("发给", "发给我自己", "回复我自己") and name != question:
-            self.error("Use 发给 NAME TEXT")
-        elif name.rstrip("？?") in chinese:
-            argv[i:] = chinese[name.rstrip("？?")].split() + tail
-        elif name in GROUPS:
+        if name in GROUPS:
             routes = GROUPS[name]
             if (
                 tail

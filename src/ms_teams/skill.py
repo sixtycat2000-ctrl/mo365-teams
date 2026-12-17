@@ -24,7 +24,7 @@ metadata:
 
 # Teams
 
-用户自然语言交给 Agent 解读，CLI 直接执行对应操作。不要求用户记参数。
+Agent 将自然语言转换为英文命令和参数，中文内容作为参数传入。不要求用户记参数。
 - “今天有什么需要关注的” → `ms-teams today`，关注理由及同步时间随结果返回。常参与的群 → `preferences`。谁回复了我 → `messages --replies-to-me`。
 - 群名记不全时可用 `messages Atlas --since 7d --count`，核对 scope。多群同名片段下仅在过去 30 天只有一个本人参与群时优先选它，否则返回候选。偏好只用于读取。自己发给自己 → `send me "内容"`，发给某人 → `send "姓名" "内容"`。Agent 调用 send/reply 用 `--agent 名称` 标记本地回执。按来源统计回复 → `activity --agent --replies`。
 - 归档增量用 `events --since-cursor CURSOR`，等待本地更新用 `watch --mentions`。不能用来证明云端没有新消息。
